@@ -93,6 +93,8 @@ button,
 .look-hint,
 .compass,
 .site-name {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
   user-select: none;
 }
 button {
@@ -172,10 +174,6 @@ button {
   border-color: #60543a;
   box-shadow: 0 1px 3px #0004;
 }
-.vehicle-select button:hover {
-  background: #2c322d;
-  color: #f8efdb;
-}
 .top-tools {
   display: flex;
   align-items: center;
@@ -211,10 +209,6 @@ button {
   border-radius: 4px;
   background: transparent;
   color: #d0d5cf;
-}
-.icon-button:hover {
-  background: #363c35;
-  color: white;
 }
 #fullscreen[aria-pressed='true'] {
   color: #f8c857;
@@ -347,12 +341,6 @@ button {
   border-color: #74613a;
   background: #39392e;
   color: var(--gold);
-}
-.excavator-modes button:hover {
-  background: #363e33;
-}
-.aim-assist:hover {
-  background: #424638;
 }
 .compass {
   position: absolute;
@@ -614,6 +602,7 @@ kbd {
   border-radius: 4px;
 }
 .keycap {
+  touch-action: none;
   display: grid;
   place-items: center;
   height: 25px;
@@ -624,7 +613,6 @@ kbd {
   border-bottom: 2px solid #61695c;
   color: #f0f2e8;
 }
-.keycap:hover,
 .keycap.held,
 .keycap:active {
   background: #615537;
@@ -664,8 +652,29 @@ kbd {
   padding: 4px;
   margin-left: 5px;
 }
-.action:hover {
-  background: #ffcd5c;
+@media (hover: hover) {
+  .vehicle-select button:hover {
+    background: #2c322d;
+    color: #f8efdb;
+  }
+  .icon-button:hover {
+    background: #363c35;
+    color: white;
+  }
+  .excavator-modes button:hover {
+    background: #363e33;
+  }
+  .aim-assist:hover {
+    background: #424638;
+  }
+  .keycap:hover {
+    background: #615537;
+    border-color: #b9984c;
+    color: #ffdc8a;
+  }
+  .action:hover {
+    background: #ffcd5c;
+  }
 }
 .action:active,
 .action.active {

@@ -116,6 +116,7 @@ const trackControls = [
 ];
 function controlDeck(vehicle, drivingTracks) {
   const list = $('control-groups');
+  clearHeld();
   list.replaceChildren();
   for (const [name, keys] of drivingTracks ? trackControls : controls[vehicle]) {
     const g = document.createElement('div');
@@ -301,7 +302,10 @@ function sync() {
   }
   compass();
 }
+// Each finger and physical key owns its press until that input ends.
+const heldInputs = new Map();
 function clearHeld() {
+  heldInputs.clear();
   game?.clearInput();
   document.querySelectorAll('.held').forEach((b) => b.classList.remove('held'));
 }
@@ -428,7 +432,7 @@ function unlockSound() {
 document.addEventListener(
   'pointerup',
   (event) => {
-    if (wasReady && !dialog.open && !event.target.closest('#sound, #help, #pause')) unlockSound();
+    if (wasReady && !dialog.open && !event.target.closest?.('#sound, #help, #pause')) unlockSound();
   },
   true
 );
@@ -463,7 +467,7 @@ dialog.addEventListener('click', (e) => {
     closePanel();
 });
 const movement = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown']);
-function press(code) {
+function press(code, source = code) {
   if (!wasReady || game.paused) return;
   if (code === 'KeyC') {
     game.centerView();
@@ -484,11 +488,22 @@ function press(code) {
     (game.truck.tipping || game.truck.tip > 0.02)
   )
     notice('Lower the bed to drive.');
+  heldInputs.set(source, { code, startedAt: performance.now() });
   game.keys.add(code);
   document.querySelector(`[data-key="${code}"]`)?.classList.add('held');
 }
-function release(code) {
-  game?.keys.delete(code);
+function release(source, allowTapStep = false) {
+  const input = heldInputs.get(source);
+  if (!input) return;
+  heldInputs.delete(source);
+  const { code, startedAt } = input;
+  for (const other of heldInputs.values()) {
+    if (other.code === code) return;
+  }
+  // A quick tap can land entirely between simulation frames.
+  if (allowTapStep && performance.now() - startedAt < 80 && !game.anim && !game.paused)
+    game.tick(0.065);
+  game.keys.delete(code);
   document.querySelector(`[data-key="${code}"]`)?.classList.remove('held');
 }
 window.addEventListener('keydown', (e) => {
@@ -532,48 +547,29 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => release(e.code));
 window.addEventListener('blur', clearHeld);
+window.addEventListener('pagehide', clearHeld);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearHeld();
   sound.pause(document.hidden || !!game?.paused);
   lastTime = undefined;
 });
-const keyTimes = new Map();
 $('control-groups').addEventListener('pointerdown', (e) => {
   const b = e.target.closest('button');
-  if (!b) return;
+  if (!b || e.button !== 0) return;
   e.preventDefault();
   b.setPointerCapture(e.pointerId);
-  keyTimes.set(e.pointerId, performance.now());
-  press(b.dataset.key);
+  press(b.dataset.key, e.pointerId);
 });
-$('control-groups').addEventListener('pointerup', (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  const began = keyTimes.get(e.pointerId);
-  if (
-    began !== undefined &&
-    performance.now() - began < 80 &&
-    movement.has(b.dataset.key) &&
-    !game.anim &&
-    !game.paused
-  ) {
-    game.tick(0.065);
-  }
-  keyTimes.delete(e.pointerId);
-  release(b.dataset.key);
-});
-$('control-groups').addEventListener('pointercancel', (e) => {
-  keyTimes.delete(e.pointerId);
-  const b = e.target.closest('button');
-  if (b) release(b.dataset.key);
-});
+window.addEventListener('pointerup', (e) => release(e.pointerId, true), true);
+window.addEventListener('pointercancel', (e) => release(e.pointerId), true);
+window.addEventListener('lostpointercapture', (e) => release(e.pointerId), true);
 $('control-groups').addEventListener('click', (e) => {
   if (e.detail !== 0 || !wasReady) return;
   const b = e.target.closest('button');
   if (!b) return;
-  press(b.dataset.key);
+  press(b.dataset.key, b);
   if (movement.has(b.dataset.key)) game.tick(0.1);
-  release(b.dataset.key);
+  release(b);
 });
 let pointer = null;
 canvas.addEventListener('pointerdown', (e) => {
