@@ -21,7 +21,7 @@ import {
   rad,
 } from './model.js';
 import { driveChassis, footprint, overlaps, supportHeight } from './driving.js';
-import { cargoFootprint, PALLET_BLOCK, SLOT_TOP } from './cargo.js';
+import { cargoFootprint, FORKLIFT_START, PALLET_BLOCK, SLOT_TOP } from './cargo.js';
 import { tireProfile } from './tread-marks.js';
 
 export const MAX_FORK_HEIGHT = 2.72;
@@ -253,8 +253,9 @@ export class Forklift {
     this.reset();
   }
   reset() {
-    this.root.position.set(5.4, this.terrain.height(5.4, -5.7), -5.7);
-    this.root.rotation.set(0, -Math.PI / 2, 0);
+    const { x, z, yaw } = FORKLIFT_START;
+    this.root.position.set(x, this.terrain.height(x, z), z);
+    this.root.rotation.set(0, yaw, 0);
     this.speed = 0;
     this.steer = 0;
     this.held = null;
@@ -306,7 +307,7 @@ export class Forklift {
     const swept = this.forkArea(Math.max(this.spacing, next));
     const tip = this.root.position.y + this.height;
     for (const load of this.cargo) {
-      if (load !== this.held && tip > load.root.position.y + load.height + 0.065) continue;
+      if (load !== this.held && tip > load.root.getWorldPosition(v()).y + load.height + 0.065) continue;
       if (overlaps(swept, cargoFootprint(load)) && this.aligned(load) && !this.aligned(load, next))
         return;
     }
@@ -314,7 +315,7 @@ export class Forklift {
     this.pose();
   }
   canEnter(load) {
-    if (!this.aligned(load)) return false;
+    if (load.root.parent !== this.scene || !this.aligned(load)) return false;
     const tip = this.root.position.y + this.height;
     return tip >= load.root.position.y + 0.015 && tip <= load.root.position.y + SLOT_TOP + 0.036;
   }

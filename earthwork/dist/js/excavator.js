@@ -1,13 +1,6 @@
 import * as T from 'three';
-import { footprint, moveChassis } from './driving.js';
-import {
-  TRACK_GAUGE,
-  TRACK_WIDTH,
-  TRACK_RUN,
-  TRACK_RADIUS,
-  SHOE_COUNT,
-  SHOE_PITCH,
-} from './tread-marks.js';
+import { footprint } from './driving.js';
+import { Crawler } from './crawler.js';
 import {
   v,
   group,
@@ -20,6 +13,7 @@ import {
   profile,
   mesh,
   crossPin,
+  piston,
   material,
   mats,
   placard,
@@ -33,8 +27,7 @@ import {
 } from './model.js';
 
 export const BUCKET_CAPACITY = 0.5;
-const TRAVEL_SPEED = 1.55,
-  DEFAULT_REACH = 5.28;
+const DEFAULT_REACH = 5.28;
 const L1 = 5.15,
   L2 = 3.45,
   baseY = 1.2,
@@ -402,32 +395,6 @@ function bucketModel(root) {
   soil.visible = false;
   return { p, soil };
 }
-function piston(root, a, b, r) {
-  const g = group(root);
-  const shell = cyl(g, 0, 0, 0, r, r, 1, mats.dark, 16),
-    rod = cyl(g, 0, 0, 0, r * 0.6, r * 0.6, 1, mats.silver, 16),
-    collar = cyl(g, 0, 0, 0, r * 1.08, r * 1.08, 0.1, mats.pin, 16);
-  const start = v(),
-    end = v(),
-    axis = v(),
-    up = v(0, 1, 0);
-  return () => {
-    a.getWorldPosition(start);
-    b.getWorldPosition(end);
-    root.worldToLocal(start);
-    root.worldToLocal(end);
-    axis.subVectors(end, start);
-    const distance = axis.length();
-    g.position.copy(start);
-    g.quaternion.setFromUnitVectors(up, axis.normalize());
-    const barrel = Math.min(distance * 0.83, r * 13.8);
-    shell.position.y = barrel / 2;
-    shell.scale.y = barrel;
-    collar.position.y = barrel - 0.03;
-    rod.position.y = (barrel + distance) / 2;
-    rod.scale.y = Math.max(0.02, distance - barrel);
-  };
-}
 function cab(house) {
   const structure = group(house);
   const x = -1.03;
@@ -474,66 +441,8 @@ function cab(house) {
   box(glassGroup, x, 2.92, 0.99, 1.96, 1.12, 0.014, glass);
   return glassGroup;
 }
-function trackBelt(chassis, x) {
-  const belt = group(chassis, x, 0, 0);
-  const count = SHOE_COUNT,
-    run = TRACK_RUN,
-    radius = TRACK_RADIUS,
-    arc = Math.PI * radius;
-  const pitch = SHOE_PITCH;
-  const shoes = new T.InstancedMesh(new T.BoxGeometry(TRACK_WIDTH, 0.12, 0.158), mats.steel, count);
-  const cleats = new T.InstancedMesh(
-    new T.BoxGeometry(TRACK_WIDTH, 0.037, 0.044),
-    mats.worn,
-    count
-  );
-  for (const parts of [shoes, cleats]) {
-    parts.instanceMatrix.setUsage(T.DynamicDrawUsage);
-    parts.castShadow = parts.receiveShadow = true;
-    belt.add(parts);
-  }
-  const pad = new T.Object3D();
-  return (distance) => {
-    const phase = T.MathUtils.euclideanModulo(distance, pitch);
-    for (let i = 0; i < count; i++) {
-      const s = i * pitch + phase;
-      let angle = 0,
-        z;
-      if (s < run) z = run / 2 - s;
-      else if (s < run + arc) {
-        angle = -(s - run) / radius;
-        z = -run / 2 + radius * Math.sin(angle);
-      } else if (s < 2 * run + arc) {
-        angle = -Math.PI;
-        z = -run / 2 + s - run - arc;
-      } else {
-        angle = -Math.PI - (s - 2 * run - arc) / radius;
-        z = run / 2 + radius * Math.sin(angle);
-      }
-      pad.rotation.x = angle;
-      pad.position.set(0, 0.5 + radius * Math.cos(angle), z);
-      pad.updateMatrix();
-      shoes.setMatrixAt(i, pad.matrix);
-      pad.translateY(0.071);
-      pad.updateMatrix();
-      cleats.setMatrixAt(i, pad.matrix);
-    }
-    shoes.instanceMatrix.needsUpdate = cleats.instanceMatrix.needsUpdate = true;
-  };
-}
-function undercarriage(chassis, turret) {
+function upperBody(chassis, turret) {
   const base = group(chassis);
-  for (const side of [-1, 1]) {
-    const track = group(base, (side * TRACK_GAUGE) / 2, 0, 0);
-    box(track, 0, 0.5, 0, 0.6, 0.7, 3.64, mats.rubber);
-    for (const z of [-1.71, -1.0, -0.29, 0.42, 1.13, 1.75]) {
-      const wheel = cyl(track, 0, 0.52, z, 0.34, 0.34, 0.65, mats.dark);
-      wheel.rotation.z = Math.PI / 2;
-      const hub = cyl(track, 0.34 * side, 0.53, z, 0.17, 0.17, 0.05, mats.pin);
-      hub.rotation.z = Math.PI / 2;
-    }
-  }
-  box(base, 0, 0.67, 0, 1.98, 0.39, 2.51, mats.dark);
   cyl(base, 0, 1.01, 0, 1.26, 1.29, 0.23, mats.pin, 32);
   batch(base);
   const engine = group(turret);
@@ -546,13 +455,12 @@ function undercarriage(chassis, turret) {
   cyl(engine, 1.2, 2.21, 1.13, 0.065, 0.075, 0.43, mats.dark);
   placard(engine, 0.37, 1.62, 1.867, 1.36, 0.25, wording('EARTHWORK', { fg: '#302b21' }));
   batch(engine);
-  return [trackBelt(chassis, -TRACK_GAUGE / 2), trackBelt(chassis, TRACK_GAUGE / 2)];
 }
-export class Excavator {
+export class Excavator extends Crawler {
   constructor(scene) {
-    this.chassis = group(scene);
+    super(scene, 1.55, 0.78);
     this.root = group(this.chassis);
-    this.belts = undercarriage(this.chassis, this.root);
+    upperBody(this.chassis, this.root);
     this.glass = cab(this.root);
     this.flash = beacon(this.root, -0.17, 3.75, 0.79, 0.21);
     this.cameraMount = group(this.root, -1.02, 2.97, 0.71);
@@ -595,9 +503,7 @@ export class Excavator {
   reset(groundHeight = 0) {
     this.chassis.position.set(0, groundHeight, 0);
     this.chassis.rotation.y = 0;
-    this.stopTracks();
-    this.trackDistances = [0, 0];
-    this.belts.forEach((setDistance) => setDistance(0));
+    this.resetTracks();
     this.yaw = 0;
     this.reach = DEFAULT_REACH;
     this.tipY = 0.79;
@@ -605,38 +511,11 @@ export class Excavator {
     this.load = 0;
     this.update();
   }
-  get speed() {
-    return (this.leftSpeed + this.rightSpeed) / 2;
-  }
   get workingYaw() {
     return this.chassis.rotation.y + this.yaw;
   }
-  stopTracks() {
-    this.leftSpeed = this.rightSpeed = 0;
-  }
   bodyArea() {
     return footprint(this.chassis, 1.67, 2.19);
-  }
-  drive(dt, throttle, turn, terrain, allowed) {
-    const travel = throttle * TRAVEL_SPEED,
-      differential = turn * 0.78;
-    const scale = Math.max(1, (Math.abs(travel) + Math.abs(differential)) / TRAVEL_SPEED);
-    const accelerate = (speed, target) => {
-      const next = T.MathUtils.damp(speed, target / scale, target ? 3.2 : 7.5, dt);
-      return Math.abs(next) < 0.012 ? 0 : next;
-    };
-    this.leftSpeed = accelerate(this.leftSpeed, travel - differential);
-    this.rightSpeed = accelerate(this.rightSpeed, travel + differential);
-    const rotation = ((this.rightSpeed - this.leftSpeed) * dt) / TRACK_GAUGE;
-    if (!moveChassis(this.chassis, dt, this.speed * dt, rotation, terrain, () => allowed(this))) {
-      this.stopTracks();
-      return;
-    }
-    if (!dt || (!this.leftSpeed && !this.rightSpeed)) return;
-    this.trackDistances[0] += this.leftSpeed * dt;
-    this.trackDistances[1] += this.rightSpeed * dt;
-    this.belts.forEach((setDistance, i) => setDistance(this.trackDistances[i]));
-    terrain.treadMarks.record(this.chassis, this.trackDistances);
   }
   defaultDigSpot() {
     return this.chassis.localToWorld(v(baseX, 0, baseZ - DEFAULT_REACH));

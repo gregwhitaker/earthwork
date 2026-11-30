@@ -33,6 +33,12 @@
           <circle cx="6.5" cy="16.5" r="2.3" />
           <circle cx="16.5" cy="16.5" r="2.3" />
         </symbol>
+        <symbol id="i-crane" viewBox="0 0 24 24">
+          <path d="M3 21h8m-6 0V8h4v13m-4-6 4 4m-4-9 4 4M2 8h20l-3-3H3l-1 3Zm2-3 3-3 10 3m1 3v6m0 0a1.6 1.6 0 1 1-1.6 1.6" />
+        </symbol>
+        <symbol id="i-bulldozer" viewBox="0 0 24 24">
+          <path d="M3 14h11a2.5 2.5 0 0 1 0 5H4a2.5 2.5 0 0 1-1-5Zm1-.4V7h6l2 4h3l2 2.7M6 7v4h6m3 5 4-.7m.6-4.8c-1 2.9-.5 5.6 2.8 7.6l-3.4.2-2.2-2.7" />
+        </symbol>
         <symbol id="i-flag" viewBox="0 0 24 24">
           <path d="M5 21V4m1 0c4-3 7 3 12 0v9c-5 3-8-3-12 0" />
         </symbol>
@@ -103,6 +109,12 @@
         <button id="choose-forklift" aria-pressed="false" title="Operate the forklift (V)">
           <svg class="icon"><use href="#i-forklift" /></svg><span>Forklift</span>
         </button>
+        <button id="choose-crane" aria-pressed="false" title="Operate the tower crane (V)">
+          <svg class="icon" aria-hidden="true"><use href="#i-crane" /></svg><span>Tower crane</span>
+        </button>
+        <button id="choose-bulldozer" aria-pressed="false" title="Operate the bulldozer (V)">
+          <svg class="icon" aria-hidden="true"><use href="#i-bulldozer" /></svg><span>Bulldozer</span>
+        </button>
       </nav>
       <div class="top-tools">
         <span class="site-name"
@@ -126,7 +138,13 @@
           title="Mute sound (M)"
         >
           <svg class="icon"><use href="#i-sound" /></svg></button
-        ><button id="pause" class="icon-button" aria-label="Pause simulation" title="Pause (P)">
+        ><button
+          id="pause"
+          class="icon-button"
+          aria-label="Pause simulation"
+          aria-haspopup="dialog"
+          title="Pause menu (P) · Save or load site"
+        >
           <svg class="icon"><use href="#i-pause" /></svg></button
         ><button
           id="help"
@@ -232,6 +250,18 @@
       </div>
       <h2 id="dialog-heading"></h2>
       <div id="dialog-body"></div>
+      <label id="autosave-setting" hidden>
+        <span>
+          <strong id="autosave-label">Autosave every minute</strong>
+          <small id="autosave-detail" role="status">Keeps a separate checkpoint while you play.</small>
+        </span>
+        <input
+          id="autosave"
+          type="checkbox"
+          aria-labelledby="autosave-label"
+          aria-describedby="autosave-detail"
+        />
+      </label>
       <div id="dialog-actions"></div>
     </dialog>
     <script type="module" src="./js/main.js"></script>

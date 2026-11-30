@@ -61,7 +61,7 @@ export class Terrain {
     }
     g.setAttribute('looseness', new T.BufferAttribute(this.disturbed, 1));
     g.setAttribute('color', new T.BufferAttribute(colors, 3));
-    g.computeVertexNormals();
+    this.refresh();
     const tex = (name, color) => {
       const t = loader.load('./assets/' + name);
       t.wrapS = t.wrapT = T.RepeatWrapping;
@@ -146,6 +146,151 @@ export class Terrain {
   depth(x, z) {
     return Math.max(0, this.height(x, z, true) - this.height(x, z));
   }
+  pushBlade(edge, yaw, halfWidth, distance, canWork) {
+    if (distance <= 0) return 0;
+    const sin = Math.sin(yaw),
+      cos = Math.cos(yaw);
+    const contact = this.step * 0.8,
+      reach = 2.7,
+      spillWidth = 1.35;
+    const spread = halfWidth + spillWidth,
+      back = -Math.max(0.9, distance + contact);
+    const middle = (reach + back) / 2,
+      halfLength = (reach - back) / 2;
+    const x = edge.x - sin * middle,
+      z = edge.z - cos * middle;
+    const rx = Math.abs(cos) * spread + Math.abs(sin) * halfLength;
+    const rz = Math.abs(sin) * spread + Math.abs(cos) * halfLength;
+    const ix0 = Math.max(1, Math.floor((x - rx + this.half) / this.step));
+    const ix1 = Math.min(this.n - 1, Math.ceil((x + rx + this.half) / this.step));
+    const iz0 = Math.max(1, Math.floor((z - rz + this.half) / this.step));
+    const iz1 = Math.min(this.n - 1, Math.ceil((z + rz + this.half) / this.step));
+    const cut = [],
+      pile = [],
+      spill = [];
+    let available = 0,
+      room = 0,
+      sideRoom = 0;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const i = iz * this.stride + ix;
+        const wx = this.positions.getX(i),
+          wz = this.positions.getZ(i);
+        const dx = wx - edge.x,
+          dz = wz - edge.z;
+        const across = Math.abs(dx * cos - dz * sin),
+          ahead = -dx * sin - dz * cos;
+        if (ahead < back || ahead >= reach || across >= spread || !canWork(wx, wz)) continue;
+        const height = this.positions.getY(i);
+        if (across > halfWidth) {
+          // With a full blade, excess earth flows past its ends into two low banks.
+          const bank =
+            (1 - (across - halfWidth) / spillWidth) * Math.max(0, 1 - Math.abs(ahead) / 1.65);
+          const ceiling = Math.min(this.base[i] + 5, Math.max(this.base[i], edge.y) + 1.25 * bank);
+          const capacity = (ceiling - height) * bank;
+          if (capacity <= 0) continue;
+          spill.push([i, capacity]);
+          sideRoom += capacity;
+        } else if (ahead <= contact) {
+          const previous = clamp(ahead + distance + contact, 0, 2 * contact);
+          if (!previous) continue;
+          const remaining = clamp(ahead + contact, 0, previous);
+          const coverage = clamp((halfWidth - across) / this.step, 0, 1);
+          // Cut the fraction of this cell crossed since the previous blade position.
+          const bite = (height - Math.max(-2.65, edge.y)) * coverage * (1 - remaining / previous);
+          if (bite <= 0) continue;
+          cut.push([i, bite]);
+          available += bite;
+        } else {
+          // Most soil rolls forward, tapering toward the corners of the blade.
+          const shoulder = clamp((halfWidth + 0.2 - across) / 0.65, 0, 1);
+          const slope = (reach - ahead) / (reach - contact);
+          const ridge = shoulder * slope;
+          const ceiling = Math.min(this.base[i] + 5, Math.max(this.base[i], edge.y) + 1.55 * ridge);
+          const capacity = (ceiling - height) * ridge;
+          if (capacity <= 0) continue;
+          pile.push([i, capacity]);
+          room += capacity;
+        }
+      }
+    }
+    // Both sides use the same volume, including when an obstacle or a full pile limits the push.
+    const forward = Math.min(available, room);
+    const sideways = Math.min(available - forward, sideRoom);
+    const transfer = forward + sideways;
+    if (!transfer) return 0;
+    const changed = new Set();
+    const displace = (i, delta) => {
+      this.positions.setY(i, this.positions.getY(i) + delta);
+      this.disturbed[i] = Math.min(1, this.disturbed[i] + Math.abs(delta) * 8);
+      changed.add(i);
+    };
+    const changes = [[cut, -transfer / available]];
+    if (forward) changes.push([pile, forward / room]);
+    if (sideways) changes.push([spill, sideways / sideRoom]);
+    for (const [points, scale] of changes)
+      for (const [i, weight] of points) displace(i, weight * scale);
+    // Loose banks slump into adjacent low cells as the blade passes.
+    const settle = (a, b) => {
+      if (!changed.has(a) && !changed.has(b)) return;
+      const difference = this.positions.getY(a) - this.positions.getY(b);
+      const excess = Math.abs(difference) - this.step * 0.78;
+      if (excess <= 0) return;
+      const high = difference > 0 ? a : b,
+        low = difference > 0 ? b : a;
+      const slide = Math.min(excess / 2, distance, this.base[low] + 5 - this.positions.getY(low));
+      if (
+        slide <= 0 ||
+        !canWork(this.positions.getX(low), this.positions.getZ(low)) ||
+        !canWork(this.positions.getX(high), this.positions.getZ(high))
+      )
+        return;
+      displace(high, -slide);
+      displace(low, slide);
+    };
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const i = iz * this.stride + ix;
+        if (ix < ix1) settle(i, i + 1);
+        if (iz < iz1) settle(i, i + this.stride);
+      }
+    }
+    this.treadMarks.paint(x, z, 0, rx + this.step / 2, rz + this.step / 2, (dx, dz, old) => {
+      if (!old) return 0;
+      const ix = Math.round((x + dx + this.half) / this.step);
+      const iz = Math.round((z + dz + this.half) / this.step);
+      return changed.has(iz * this.stride + ix) ? 0 : old;
+    });
+    this.refreshPatch(ix0, ix1, iz0, iz1);
+    return transfer * this.step ** 2;
+  }
+  refreshPatch(ix0, ix1, iz0, iz1) {
+    // A moving blade edits a few rows of the yard every frame.
+    const normal = this.geometry.attributes.normal,
+      bounds = this.geometry.boundingBox;
+    const at = (i) => this.positions.getY(i);
+    const n = new T.Vector3();
+    for (let iz = Math.max(1, iz0 - 1); iz <= Math.min(this.n - 1, iz1 + 1); iz++) {
+      for (let ix = Math.max(1, ix0 - 1); ix <= Math.min(this.n - 1, ix1 + 1); ix++) {
+        const i = iz * this.stride + ix;
+        // Sum the six face normals around an interior vertex of the indexed plane.
+        const dx = at(i - 1) - at(i + 1),
+          dz = at(i - this.stride) - at(i + this.stride);
+        const diagonal = at(i + this.stride - 1) - at(i - this.stride + 1);
+        n.set(2 * dx + dz + diagonal, 6 * this.step, 2 * dz + dx - diagonal).normalize();
+        normal.setXYZ(i, n.x, n.y, n.z);
+        bounds.min.y = Math.min(bounds.min.y, at(i));
+        bounds.max.y = Math.max(bounds.max.y, at(i));
+      }
+    }
+    bounds.getBoundingSphere(this.geometry.boundingSphere);
+    const first = (iz0 - 1) * this.stride + ix0 - 1;
+    const count = (iz1 + 1) * this.stride + ix1 + 2 - first;
+    for (const attr of [normal, this.positions, this.geometry.attributes.looseness]) {
+      attr.addUpdateRange(first * attr.itemSize, count * attr.itemSize);
+      attr.needsUpdate = true;
+    }
+  }
   move(x, z, volume, angle = 0) {
     if (!volume || Math.abs(x) > this.half - 2 || Math.abs(z) > this.half - 2) return 0;
     const digging = volume < 0,
@@ -189,16 +334,26 @@ export class Terrain {
     return Math.abs(actual);
   }
   refresh() {
-    this.positions.needsUpdate = true;
-    this.geometry.attributes.looseness.needsUpdate = true;
+    for (const attr of [
+      this.positions,
+      this.geometry.attributes.looseness,
+      this.geometry.attributes.normal,
+    ]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, attr.array.length);
+      attr.needsUpdate = true;
+    }
     this.geometry.computeVertexNormals();
     this.geometry.computeBoundingSphere();
     this.geometry.computeBoundingBox();
   }
+  setSurface(heights, looseness) {
+    for (let i = 0; i < heights.length; i++) this.positions.setY(i, heights[i]);
+    this.disturbed.set(looseness);
+    this.refresh();
+  }
   reset() {
     this.treadMarks.reset();
-    for (let i = 0; i < this.base.length; i++) this.positions.setY(i, this.base[i]);
-    this.disturbed.set(this.originalMix);
-    this.refresh();
+    this.setSurface(this.base, this.originalMix);
   }
 }

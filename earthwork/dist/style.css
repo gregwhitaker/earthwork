@@ -145,9 +145,6 @@ button {
   border: 1px solid #353a35;
   border-radius: 7px;
   padding: 3px;
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
 }
 .vehicle-select button {
   border: 1px solid transparent;
@@ -735,6 +732,26 @@ dialog dd {
   font: 500 0.735rem/1.3 var(--mono);
   color: #e6c269;
 }
+#autosave-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-block: 1px solid #3b443a;
+  cursor: pointer;
+}
+#autosave-detail {
+  display: block;
+  margin-top: 3px;
+  color: var(--dim);
+}
+#autosave {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--gold);
+}
 #dialog-actions {
   display: flex;
   flex-wrap: wrap;
@@ -742,12 +759,16 @@ dialog dd {
   margin-top: 21px;
 }
 #dialog-actions button {
-  flex: 1;
+  flex: 1 1 45%;
   min-height: 37px;
   border: 1px solid #65705c;
   border-radius: 4px;
   background: #353e33;
   font-weight: 600;
+}
+#dialog-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 #dialog-actions .primary {
   background: var(--gold);
@@ -772,11 +793,15 @@ dialog dd {
     right: 32px;
   }
 }
-@media (max-width: 1020px) {
+@media (max-width: 1250px) {
   .site-name,
   .tool-rule {
     display: none;
   }
+}
+@media (min-width: 901px) and (max-width: 1120px) {
+  .topbar { gap: 10px; padding-inline: 16px; }
+  .vehicle-select button { padding-inline: 7px; gap: 5px; }
 }
 @media (max-width: 900px) {
   .topbar {
@@ -1138,16 +1163,6 @@ dialog dd {
     width: 33px;
     height: 33px;
   }
-  .brand h1 {
-    font-size: 1.55rem;
-  }
-  .brand span {
-    font-size: 0.55rem;
-  }
-  .vehicle-select {
-    position: static;
-    transform: none;
-  }
   .vehicle-select button {
     padding-inline: 10px;
   }
@@ -1155,11 +1170,16 @@ dialog dd {
     width: 30px;
   }
 }
-@media (min-width: 621px) and (max-width: 760px) {
+@media (min-width: 621px) and (max-width: 980px) {
+  .brand div { display: none; }
+}
+@media (min-width: 621px) and (max-width: 850px) {
   .vehicle-select button {
-    padding-inline: 3px;
+    padding-inline: 5px;
     gap: 4px;
+    font-size: 0.82rem;
   }
+  .vehicle-select .icon { width: 17px; height: 17px; }
   .top-tools {
     gap: 0;
   }
@@ -1171,45 +1191,28 @@ dialog dd {
     padding-inline: 11px;
   }
 }
+@media (min-width: 621px) and (max-width: 670px) {
+  .vehicle-select .icon { display: none; }
+}
 @media (max-width: 620px) {
-  .brand div {
-    display: none;
-  }
-  .brand img {
-    width: 30px;
-    height: 30px;
-  }
-  .vehicle-select button {
-    padding-inline: 6px;
-  }
   .topbar {
-    gap: 5px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    height: auto;
+    gap: 3px;
+    padding: 4px 8px 5px;
   }
-  .top-tools .icon-button {
-    width: 28px;
-  }
-}
-@media (max-width: 430px) {
-  .vehicle-select .icon {
-    display: none;
-  }
+  .brand div { display: block; }
+  .brand span { display: none; }
+  .brand h1 { margin: 0; }
+  .brand img { width: 24px; height: 24px; }
+  .top-tools { grid-column: 2; grid-row: 1; }
+  .vehicle-select { grid-column: 1 / -1; grid-row: 2; }
   .vehicle-select button {
-    padding-inline: 4px;
-  }
-  .top-tools .icon-button {
-    width: 26px;
-  }
-  .brand img {
-    width: 26px;
-    height: 26px;
-  }
-}
-@media (max-width: 345px) {
-  .topbar {
-    gap: 2px;
-    padding-inline: 4px;
-  }
-  .vehicle-select button {
+    flex: 1 1 auto;
     padding-inline: 2px;
   }
+}
+@media (max-width: 460px) {
+  .vehicle-select .icon { display: none; }
 }

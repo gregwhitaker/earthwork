@@ -5,7 +5,6 @@ import {
   box,
   cyl,
   beam,
-  bar,
   mesh,
   material,
   mats,
@@ -159,44 +158,31 @@ function fence(root) {
     }
   }
 }
-function crane(root) {
-  const g = group(root, -11.5, -0.1, -44);
-  g.rotation.y = -0.28;
-  const steel = material('#bf953e', 0.7, 0.38),
-    wire = material('#4b5048', 0.63, 0.57);
-  const h = 17.0,
-    r = 0.56;
-  for (const x of [-r, r])
-    for (const z of [-r, r]) bar(g, [x, 0, z], [x, h, z], 0.105, 0.105, steel);
-  for (let i = 0; i < 12; i++) {
-    const y = (i * h) / 12;
-    for (const z of [-r, r]) {
-      bar(g, [-r, y, z], [r, y + h / 12, z], 0.067, 0.067, steel);
-      bar(g, [-r, y, z], [r, y, z], 0.07, 0.07, steel);
-    }
-    for (const x of [-r, r]) bar(g, [x, y, -r], [x, y + h / 12, r], 0.067, 0.067, steel);
+function perimeterGround(scene, terrain) {
+  // Feather the shoulder of the dirt pad into the airfield pavement.
+  const edge = terrain.half + 4;
+  const ground = new T.RingGeometry((terrain.half - 0.3) * Math.SQRT2, edge * Math.SQRT2, 4, 3, Math.PI / 4);
+  ground.rotateX(-Math.PI / 2);
+  const { position, uv } = ground.attributes;
+  const colors = [];
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), z = position.getZ(i);
+    uv.setXY(i, (terrain.half + x) / terrain.size, (terrain.half - z) / terrain.size);
+    const distance = Math.max(Math.abs(x), Math.abs(z));
+    colors.push(1, 1, 1, 1 - T.MathUtils.smoothstep(distance, terrain.half, edge));
   }
-  const a = -5,
-    b = 19;
-  for (const z of [-0.43, 0.43]) beam(g, [a, h, z], [b, h, z], 0.08, steel);
-  beam(g, [a, h + 0.93, 0], [b, h + 0.93, 0], 0.075, steel);
-  for (let i = a; i < b; i += 1.5)
-    for (const z of [-0.43, 0.43]) {
-      beam(g, [i, h, z], [i + 0.75, h + 0.93, 0], 0.043, steel);
-      beam(g, [i + 0.75, h + 0.93, 0], [i + 1.5, h, z], 0.043, steel);
-    }
-  bar(g, [0, h + 0.5, 0], [0, h + 3.4, 0], 0.14, 0.14, steel);
-  for (const x of [-4, 8, 17]) beam(g, [0, h + 3.4, 0], [x, h + 0.75, 0], 0.027, wire);
-  for (let i = 0; i < 3; i++) box(g, -4.7 + i * 0.44, h + 0.1, 0, 0.4, 1.35, 1.29, concrete);
-  box(g, 0.98, h - 0.16, 0.55, 1.12, 1.15, 0.92, mats.white);
-  box(g, 1.05, h - 0.04, 1.02, 0.83, 0.69, 0.02, mats.glass);
-  beam(g, [11, h, 0], [11, h - 6.4, 0], 0.021, wire);
-  box(g, 11, h - 6.52, 0, 0.26, 0.31, 0.23, steel);
+  ground.setAttribute('color', new T.Float32BufferAttribute(colors, 4));
+  const soil = material('#eee8dc', 0.98, 0, {
+    map: terrain.mesh.material.map, normalMap: terrain.mesh.material.normalMap,
+    normalScale: terrain.mesh.material.normalScale, vertexColors: true, transparent: true, depthWrite: false,
+  });
+  const apron = mesh(scene, ground, soil, 0, -0.05, 0);
+  apron.castShadow = false;
 }
 export function makeYard(scene, terrain) {
   const root = group(scene);
+  perimeterGround(scene, terrain);
   fence(root);
-  crane(root);
   container(root, -0.75, -19.6, 0.07, '#43615d', true);
   container(root, 13, -20.8, -0.18, '#995c3e', false);
   pipeStack(root, 3.0, -16.5);

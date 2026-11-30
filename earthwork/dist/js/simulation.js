@@ -1,5 +1,7 @@
 import * as T from 'three';
 import { Forklift } from './forklift.js';
+import { Bulldozer } from './bulldozer.js';
+import { TowerCrane } from './crane.js';
 import { createCargo, resetCargo, cargoFootprint, deliveredCount } from './cargo.js';
 import {
   footprint,
@@ -11,6 +13,7 @@ import {
 } from './driving.js';
 import { Terrain } from './terrain.js';
 import { makeYard } from './yard.js';
+import { makeAirfield } from './airfield.js';
 import { Excavator, BUCKET_CAPACITY } from './excavator.js';
 import { Truck, TRUCK_CAPACITY } from './truck.js';
 import { v, clamp, rad, group, material, mesh } from './model.js';
@@ -19,14 +22,18 @@ const shortest = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = (t) => t * t * (3 - 2 * t);
 const insideYard = (x, z) => Math.abs(x) <= 23.7 && z >= -23.15 && z <= 23.75;
 const obstructions = [
-  [-0.75, -19.6, 3.15, 1.48],
-  [13, -20.8, 3.32, 1.97],
-  [4.4, -16.8, 2.85, 1.78],
-  [-13.5, -15.1, 3.08, 0.59],
-  [12.6, -16.3, 3.16, 0.8],
-  [-19, 7.8, 0.65, 3.46],
-  [10, 14, 1.58, 0.84],
-].map((args) => fixedFootprint(...args));
+  [-0.75, -19.6, 3.15, 1.48, 2.6],
+  [13, -20.8, 3.32, 1.97, 2.6],
+  [4.4, -16.8, 2.85, 1.78, 2.25],
+  [-13.5, -15.1, 3.08, 0.59, 0.88],
+  [12.6, -16.3, 3.16, 0.8, 0.88],
+  [-19, 7.8, 0.65, 3.46, 0.88],
+  [10, 14, 1.58, 0.84, 0.88],
+].map(([x, z, w, d, top]) => ({ ...fixedFootprint(x, z, w, d), top }));
+const fenceLines = [
+  fixedFootprint(0, -23.7, 24.3, 0.045), fixedFootprint(0, 24.3, 24.3, 0.045),
+  fixedFootprint(-24.3, 0.3, 0.045, 24.3), fixedFootprint(24.3, 0.3, 0.045, 24.3),
+];
 class DirtParticles {
   constructor(scene) {
     this.max = 110;
@@ -123,16 +130,6 @@ export class Simulation {
       loading.onLoad = resolve;
     });
     const loader = new T.TextureLoader(loading);
-    loader.load('./assets/north-yard-sky.jpg', (t) => {
-      t.mapping = T.EquirectangularReflectionMapping;
-      t.colorSpace = T.SRGBColorSpace;
-      this.scene.background = t;
-      this.scene.environment = t;
-      this.scene.backgroundRotation.y = 2.94;
-      this.scene.environmentRotation.y = 2.94;
-      this.scene.environmentIntensity = 0.39;
-      this.scene.backgroundIntensity = 1.02;
-    });
     this.scene.add(new T.HemisphereLight('#e9f1ff', '#b29b79', 1.24));
     this.sun = new T.DirectionalLight('#fff0d4', 2.63);
     this.sun.position.set(-13, 23, 11);
@@ -150,8 +147,17 @@ export class Simulation {
     this.sun.shadow.bias = -0.00022;
     this.scene.add(this.sun, this.sun.target);
     this.terrain = new Terrain(this.scene, loader, this.renderer.capabilities.getMaxAnisotropy());
+    loader.load('./assets/north-yard-sky.jpg', (panorama) => {
+      panorama.mapping = T.EquirectangularReflectionMapping;
+      panorama.colorSpace = T.SRGBColorSpace;
+      this.scene.environment = panorama;
+      this.scene.environmentRotation.y = 2.94;
+      this.scene.environmentIntensity = 0.39;
+      this.scene.add(makeAirfield(panorama, this.scene.environmentRotation.y, this.terrain.half));
+    });
     this.yard = makeYard(this.scene, this.terrain);
     this.excavator = new Excavator(this.scene);
+    this.bulldozer = new Bulldozer(this.scene);
     this.truck = new Truck(this.scene);
     this.cargo = createCargo(this.scene);
     this.freightCount = this.cargo.filter((load) => load.home.kind).length;
@@ -162,7 +168,13 @@ export class Simulation {
       callbacks.notice,
       callbacks.sound
     );
-    this.machines = { excavator: this.excavator, truck: this.truck, forklift: this.forklift };
+    this.crane = new TowerCrane(this.scene, this.terrain, this.cargo, (area, held) =>
+      this.craneSurface(area, held)
+    );
+    this.machines = {
+      excavator: this.excavator, truck: this.truck, forklift: this.forklift, crane: this.crane,
+      bulldozer: this.bulldozer,
+    };
     this.dirt = new DirtParticles(this.scene);
     this.footprint = group(this.scene);
     const mark = new T.MeshBasicMaterial({
@@ -194,12 +206,13 @@ export class Simulation {
     this.renderer.shadowMap.needsUpdate = true;
     this.keys.clear();
     this.anim = null;
-    this.nextStep = null;
     this.terrain.reset();
     this.excavator.reset(this.terrain.height(0, 0));
     this.truck.reset();
     resetCargo(this.scene, this.terrain, this.cargo);
     this.forklift.reset();
+    this.crane.reset();
+    this.parkBulldozer();
     this.groundVersion = this.terrain.positions.version;
     this.dirt.clear();
     this.loaded = 0;
@@ -216,15 +229,17 @@ export class Simulation {
   mountCamera() {
     this.excavator.glass.visible = this.vehicle !== 'excavator';
     this.truck.glass.visible = this.vehicle !== 'truck';
+    this.crane.glass.visible = this.vehicle !== 'crane';
     this.machines[this.vehicle].cameraMount.add(this.camera);
     this.camera.position.set(0, 0, 0);
-    this.footprint.visible = this.vehicle === 'excavator';
     this.mirrorDue = 0;
     this.setView(0, 0);
+    this.updateMarkers();
   }
   switchTo(name) {
     if (!Object.hasOwn(this.machines, name) || name === this.vehicle) return;
     this.excavator.stopTracks();
+    this.bulldozer.stopTracks();
     this.forklift.speed = 0;
     this.forklift.steer = 0;
     this.truck.speed = 0;
@@ -251,11 +266,11 @@ export class Simulation {
   }
   setView(yaw, pitch) {
     this.lookYaw = clamp(yaw, -Math.PI * 0.99, Math.PI * 0.99);
-    this.lookPitch = clamp(pitch, -0.72, 0.84);
-    const down = { truck: -0.11, excavator: -0.08, forklift: -0.21 }[this.vehicle];
+    const down = { truck: -0.11, excavator: -0.08, forklift: -0.21, crane: this.crane.viewPitch, bulldozer: -0.24 }[this.vehicle];
+    this.lookPitch = this.vehicle === 'crane' ? clamp(pitch, -1.55 - down, 1.55 - down) : clamp(pitch, -0.72, 0.84);
     const cabOffset =
       this.vehicle === 'excavator' ? rad(6) * clamp((1.35 - this.camera.aspect) / 0.6, 0, 1) : 0;
-    this.camera.rotation.set(down + this.lookPitch, this.lookYaw + cabOffset, 0, 'YXZ');
+    this.camera.rotation.set(clamp(down + this.lookPitch, -1.55, 1.55), this.lookYaw + cabOffset, 0, 'YXZ');
   }
   look(dx, dy) {
     this.setView(this.lookYaw - dx * 0.004, this.lookPitch - dy * 0.0035);
@@ -277,31 +292,24 @@ export class Simulation {
     return Number(this.keys.has(positive)) - Number(this.keys.has(negative));
   }
   startMotion(name, steps) {
-    const keys = ['tipY', 'reach', 'curl', 'yaw'];
-    const e = this.excavator;
-    e.stopTracks();
-    this.anim = { name, steps: steps.map((s) => ({ ...s })), active: null, t: 0 };
-    const advance = () => {
-      if (!this.anim) return;
-      const s = this.anim.steps.shift();
-      if (!s) {
-        this.anim = null;
-        this.on.changed();
-        return;
-      }
-      const from = {},
-        to = {};
-      for (const k of keys)
-        if (s.to[k] !== undefined) {
-          from[k] = e[k];
-          to[k] = k === 'yaw' ? e[k] + shortest(s.to[k] - e[k]) : s.to[k];
-        }
-      this.anim.active = { ...s, from, to };
-      this.anim.t = 0;
-    };
-    this.nextStep = advance;
-    advance();
+    this.excavator.stopTracks();
+    this.anim = { name, steps: [...steps], active: null, t: 0 };
+    this.nextMotionStep();
     this.on.changed();
+  }
+  nextMotionStep() {
+    const step = this.anim.steps.shift();
+    if (!step) {
+      this.anim = null;
+      this.on.changed();
+      return;
+    }
+    const from = {};
+    const to = { ...step.to };
+    for (const key of Object.keys(to)) from[key] = this.excavator[key];
+    if ('yaw' in to) to.yaw = from.yaw + shortest(to.yaw - from.yaw);
+    this.anim.active = { ...step, from, to };
+    this.anim.t = 0;
   }
   advanceMotion(dt) {
     const anim = this.anim,
@@ -312,8 +320,21 @@ export class Simulation {
       this.excavator[k] = T.MathUtils.lerp(s.from[k], s.to[k], smooth(t));
     this.excavator.update();
     if (t >= 1) {
-      s.done?.();
-      this.nextStep();
+      if (s.effect === 'dig') {
+        const [x, y, z] = s.point;
+        const e = this.excavator;
+        e.load = this.terrain.move(x, z, -BUCKET_CAPACITY, e.workingYaw);
+        if (e.load > 0) this.digSpot.set(x, y, z);
+        this.dirt.spawn(v(x, s.ground + 0.12, z), 18, s.ground - 0.08);
+        this.on.sound('dig');
+      } else if (s.effect === 'reportScoop') {
+        this.on.notice(
+          this.excavator.load > 0.001
+            ? 'Soil scooped · Aim at the truck or a spoil pile.'
+            : 'Try another patch of ground.'
+        );
+      } else if (s.effect === 'transfer') this.transfer(this.excavator.point());
+      this.nextMotionStep();
     }
   }
   aimAt(x, z, isTruck = false) {
@@ -404,23 +425,14 @@ export class Simulation {
       {
         to: { tipY: surface - 0.19, curl: -0.8 },
         time: 0.48,
-        done: () => {
-          e.load = this.terrain.move(p.x, p.z, -BUCKET_CAPACITY, e.workingYaw);
-          if (e.load > 0) this.digSpot.copy(p);
-          this.dirt.spawn(v(p.x, ground + 0.12, p.z), 18, ground - 0.08);
-          this.on.sound('dig');
-        },
+        effect: 'dig',
+        point: p.toArray(),
+        ground,
       },
       {
         to: { tipY: Math.min(3.85, Math.max(1.48, surface + 1.3)), curl: -0.91 },
         time: 0.55,
-        done: () => {
-          this.on.notice(
-            e.load > 0.001
-              ? 'Soil scooped · Aim at the truck or a spoil pile.'
-              : 'Try another patch of ground.'
-          );
-        },
+        effect: 'reportScoop',
       },
     ]);
   }
@@ -450,7 +462,7 @@ export class Simulation {
       : Math.max(this.terrain.height(p.x, p.z) - e.chassis.position.y + 0.85, e.tipY);
     this.startMotion('dump', [
       { to: { tipY: releaseY }, time: 0.32 },
-      { to: { curl: 0.69 }, time: 0.51, done: () => this.transfer(e.point()) },
+      { to: { curl: 0.69 }, time: 0.51, effect: 'transfer' },
       { to: { curl: 0.1, tipY: releaseY + 0.08 }, time: 0.4 },
     ]);
   }
@@ -481,6 +493,23 @@ export class Simulation {
   }
   action() {
     if (this.paused) return;
+    if (this.vehicle === 'bulldozer') {
+      this.bulldozer.bladeRaised = !this.bulldozer.bladeRaised;
+      this.on.sound('hydraulic');
+      this.on.changed();
+      return;
+    }
+    if (this.vehicle === 'crane') {
+      const held = this.crane.held;
+      this.on.notice(this.crane.action());
+      if (held !== this.crane.held) {
+        this.on.sound(held ? 'drop' : 'hydraulic');
+        this.renderer.shadowMap.needsUpdate = true;
+        this.setView(this.lookYaw, this.lookPitch);
+      }
+      this.on.changed();
+      return;
+    }
     if (this.vehicle === 'forklift') {
       this.forklift.action();
       this.on.changed();
@@ -509,59 +538,138 @@ export class Simulation {
     this.on.changed();
   }
   get palletsDelivered() {
-    return deliveredCount(this.cargo, this.forklift.held);
+    return deliveredCount(this.cargo, this.scene);
+  }
+  craneSurface(area, held) {
+    let height = supportHeight(this.terrain, area);
+    let open = corners(area).every(([x, z]) => insideYard(x, z));
+    const obstacle = (solid, top) => {
+      if (!overlaps(area, solid)) return;
+      height = Math.max(height, top);
+      open = false;
+    };
+    for (const solid of obstructions) obstacle(solid, solid.top);
+    for (const fence of fenceLines) obstacle(fence, 2.17);
+    const { truck, excavator, forklift } = this;
+    obstacle(footprint(truck.root, 1.18, 3.34, -0.1), truck.root.position.y + 3.2 + truck.tip * 2.8);
+    obstacle(excavator.bodyArea(), excavator.chassis.position.y + 3.9);
+    obstacle(this.bulldozer.bodyArea(), this.bulldozer.root.position.y + 3.5);
+    obstacle(this.bulldozer.bladeArea(), this.bulldozer.blade.getWorldPosition(v()).y + 1.6);
+    obstacle(forklift.bodyArea(), forklift.root.position.y + 2.65);
+    obstacle(forklift.forkArea(), forklift.root.position.y + forklift.height);
+    for (const load of this.cargo)
+      if (load !== held) obstacle(cargoFootprint(load), load.root.getWorldPosition(v()).y + load.height);
+    return { height, open };
   }
   canWorkGround(x, z) {
     return (
       insideYard(x, z) &&
       !containsPoint(this.excavator.bodyArea(), x, z) &&
+      !containsPoint(this.bulldozer.bodyArea(), x, z) &&
+      !containsPoint(this.bulldozer.bladeArea(), x, z) &&
       !containsPoint(this.forklift.bodyArea(), x, z) &&
       !obstructions.some((solid) => containsPoint(solid, x, z)) &&
       !this.cargo.some((load) => containsPoint(cargoFootprint(load), x, z))
     );
   }
-  clearYard(area) {
+  clearYard(area, checkGround = true) {
     if (obstructions.some((obstacle) => overlaps(area, obstacle))) return false;
     for (const [x, z] of [[area.x, area.z], ...corners(area)]) {
       if (!insideYard(x, z)) return false;
-      const height = this.terrain.height(x, z);
-      if (height > 1 || height < -1.1) return false;
+      if (checkGround) {
+        const height = this.terrain.height(x, z);
+        if (height > 1 || height < -1.1) return false;
+      }
     }
     return true;
   }
   canDrive(vehicle) {
     const fork = this.forklift,
+      dozer = this.bulldozer,
+      tractor = dozer.bodyArea(),
+      blade = dozer.bladeArea(),
       truck = footprint(this.truck.root, 1.18, 3.34, -0.1),
       tracks = this.excavator.bodyArea(),
       body = fork.bodyArea(),
       tines = fork.forkArea();
+    const vehicleTop = vehicle === fork
+      ? fork.root.position.y + Math.max(2.65, fork.height + (fork.held?.height || 0))
+      : vehicle === dozer ? dozer.root.position.y + 3.5
+      : vehicle === this.truck ? this.truck.root.position.y + 3.2 : this.excavator.chassis.position.y + 3.9;
+    const cargo = this.cargo.filter((load) =>
+      load !== this.crane.held || load.root.getWorldPosition(v()).y <= vehicleTop
+    );
+    if (vehicle === dozer) {
+      const obstacles = [truck, tracks, body, tines, ...cargo.map(cargoFootprint)];
+      // The dozer can climb and cut through stockpiles that stop other vehicles.
+      return this.clearYard(tractor, false) && this.clearYard(blade, false) &&
+        !obstacles.some((solid) => overlaps(tractor, solid) || overlaps(blade, solid));
+    }
+    const hitsDozer = (area) => overlaps(area, tractor) || overlaps(area, blade);
     if (vehicle !== fork) {
       const moving = vehicle === this.truck ? truck : tracks;
       return (
         !overlaps(truck, tracks) &&
         !overlaps(moving, body) &&
         !overlaps(moving, tines) &&
+        !hitsDozer(moving) &&
         this.clearYard(moving) &&
-        !this.cargo.some((load) => overlaps(moving, cargoFootprint(load)))
+        !cargo.some((load) => overlaps(moving, cargoFootprint(load)))
       );
     }
     const blocked = (area) =>
-      overlaps(area, truck) || overlaps(area, tracks) || !this.clearYard(area);
+      overlaps(area, truck) || overlaps(area, tracks) || hitsDozer(area) || !this.clearYard(area);
     if (blocked(body) || blocked(tines)) return false;
     const carried = fork.held && cargoFootprint(fork.held);
     if (carried && blocked(carried)) return false;
-    for (const load of this.cargo) {
+    for (const load of cargo) {
       if (load === fork.held) continue;
       const pallet = cargoFootprint(load);
       if (overlaps(body, pallet) || (carried && overlaps(carried, pallet))) return false;
       if (
         overlaps(tines, pallet) &&
-        fork.root.position.y + fork.height < load.root.position.y + load.height + 0.05 &&
+        fork.root.position.y + fork.height < load.root.getWorldPosition(v()).y + load.height + 0.05 &&
         !fork.canEnter(load)
       )
         return false;
     }
     return true;
+  }
+  parkBulldozer() {
+    const dozer = this.bulldozer;
+    dozer.reset();
+    this.pushDustDistance = 0;
+    const park = (x, z) => {
+      dozer.root.position.set(x, this.terrain.height(x, z), z);
+      return this.canDrive(dozer);
+    };
+    if (park(-12, 19.4)) return;
+    // A site saved before the dozer existed may already occupy its starting spot.
+    for (let z = 19; z >= -18; z -= 4)
+      for (let x = -19; x <= 19; x += 4)
+        if (park(x, z)) return;
+  }
+  bulldoze(dt) {
+    const dozer = this.bulldozer;
+    const distance = dozer.drive(dt, this.axis('KeyW', 'KeyS'), this.axis('KeyA', 'KeyD'),
+      this.terrain, (machine) => this.canDrive(machine));
+    if (distance <= 0 || dozer.bladeRaised) return;
+    const solids = [
+      ...obstructions, this.excavator.bodyArea(), footprint(this.truck.root, 1.18, 3.34, -0.1),
+      this.forklift.bodyArea(), this.forklift.forkArea(),
+      ...this.cargo.filter((load) => load.root.parent === this.scene).map(cargoFootprint),
+    ];
+    const moved = dozer.push(this.terrain, distance, (x, z) =>
+      insideYard(x, z) && !solids.some((area) => containsPoint(area, x, z)));
+    if (!moved) return;
+    this.pushDustDistance += distance;
+    if (this.pushDustDistance >= 0.32) {
+      this.pushDustDistance = 0;
+      const p = dozer.blade.localToWorld(v((Math.random() - 0.5) * 3.2, 0, -0.55));
+      const ground = this.terrain.height(p.x, p.z);
+      p.y = ground + 0.13;
+      this.dirt.spawn(p, 4, ground);
+    }
   }
   manualArm(dt) {
     const e = this.excavator;
@@ -627,6 +735,16 @@ export class Simulation {
     this.on.changed();
   }
   updateMarkers() {
+    if (this.vehicle === 'crane') {
+      const { x, z } = this.crane.hook.getWorldPosition(v());
+      this.footprint.visible = insideYard(x, z);
+      this.footprint.scale.setScalar(2.15);
+      this.footprint.position.set(x, this.terrain.height(x, z) + 0.04, z);
+      return;
+    }
+    this.footprint.visible = this.vehicle === 'excavator';
+    if (!this.footprint.visible) return;
+    this.footprint.scale.setScalar(1);
     const p = this.excavator.point();
     this.footprint.position.set(
       p.x,
@@ -644,6 +762,9 @@ export class Simulation {
       this.keys.size ||
       this.excavator.leftSpeed ||
       this.excavator.rightSpeed ||
+      this.bulldozer.leftSpeed ||
+      this.bulldozer.rightSpeed ||
+      this.bulldozer.bladeLift !== Number(this.bulldozer.bladeRaised) ||
       Math.abs(this.truck.speed) > 0.01 ||
       Math.abs(this.forklift.speed) > 0.01 ||
       this.forklift.target !== null ||
@@ -679,6 +800,8 @@ export class Simulation {
       );
     }
     const operatingForklift = this.vehicle === 'forklift';
+    this.bulldozer.lift(dt);
+    if (this.vehicle === 'bulldozer') this.bulldoze(dt);
     if (operatingForklift) {
       this.forklift.adjustSpacing(dt, this.axis('KeyE', 'KeyQ'));
       this.forklift.drive(dt, this.axis('KeyW', 'KeyS'), this.axis('KeyA', 'KeyD'), (vehicle) =>
@@ -686,18 +809,20 @@ export class Simulation {
       );
     }
     this.forklift.lift(dt, operatingForklift ? this.axis('ArrowUp', 'ArrowDown') : 0);
+    if (this.vehicle === 'crane' && this.keys.size) {
+      this.crane.operate(dt, this.axis('KeyA', 'KeyD'), this.axis('KeyW', 'KeyS'), this.axis('ArrowUp', 'ArrowDown'));
+      this.setView(this.lookYaw, this.lookPitch);
+    }
     this.tipBed(dt);
     if (this.groundVersion !== this.terrain.positions.version) {
       this.groundVersion = this.terrain.positions.version;
       for (const load of this.cargo)
-        if (load !== this.forklift.held)
+        if (load.root.parent === this.scene)
           load.root.position.y = supportHeight(this.terrain, cargoFootprint(load));
     }
     this.updateMarkers();
     this.dirt.tick(dt);
-    this.excavator.flash(this.time, this.reduced);
-    this.truck.flash(this.time, this.reduced);
-    this.forklift.flash(this.time, this.reduced);
+    for (const machine of Object.values(this.machines)) machine.flash(this.time, this.reduced);
   }
   heading() {
     const d = this.camera.getWorldDirection(v());
@@ -705,9 +830,8 @@ export class Simulation {
   }
   render() {
     this.terrain.treadMarks.upload(this.renderer);
-    if (this.time >= this.mirrorDue) {
-      const owner = this.machines[this.vehicle];
-      const mirror = owner.root.userData.mirror;
+    const mirror = this.machines[this.vehicle].root.userData.mirror;
+    if (mirror && this.time >= this.mirrorDue) {
       mirror.surface.visible = false;
       this.renderer.setRenderTarget(mirror.target);
       this.renderer.render(this.scene, mirror.camera);

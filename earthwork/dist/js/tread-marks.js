@@ -28,11 +28,11 @@ export class TreadMarks {
     // This second view stays on the CPU. WebGL uploads just the changed rectangle.
     this.source = new T.DataTexture(this.depth, this.resolution, this.resolution, T.RedFormat);
     this.dirty = new T.Box2();
-    this.lastDistance = [NaN, NaN];
+    this.revision = 0;
   }
-  record(chassis, distances) {
+  record(chassis, distances, lastDistance) {
     if (
-      distances.every((distance, i) => Math.abs(distance - this.lastDistance[i]) < SHOE_PITCH * 0.4)
+      distances.every((distance, i) => Math.abs(distance - lastDistance[i]) < SHOE_PITCH * 0.4)
     )
       return;
     const yaw = chassis.rotation.y,
@@ -54,7 +54,7 @@ export class TreadMarks {
         const cleat = saturate((0.049 - gap) / 0.027);
         return Math.max(old, Math.round(edge * (43 + 49 * plate + 155 * cleat)));
       });
-      this.lastDistance[i] = distances[i];
+      lastDistance[i] = distances[i];
     }
   }
   recordTire(tire, x, z, yaw, travel, phase) {
@@ -109,6 +109,7 @@ export class TreadMarks {
       }
     }
     if (changed) {
+      this.revision++;
       this.dirty.min.x = Math.min(this.dirty.min.x, x0);
       this.dirty.min.y = Math.min(this.dirty.min.y, z0);
       this.dirty.max.x = Math.max(this.dirty.max.x, x1);
@@ -122,7 +123,9 @@ export class TreadMarks {
   }
   reset() {
     this.depth.fill(0);
-    this.lastDistance.fill(NaN);
+    this.refresh();
+  }
+  refresh() {
     this.dirty.makeEmpty();
     this.texture.needsUpdate = true;
   }

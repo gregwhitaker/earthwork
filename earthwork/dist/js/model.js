@@ -90,6 +90,32 @@ export function profile(p, points, width, mat = mats.yellow, { z = 0, bevel = 0.
   geo.translate(0, 0, z - width / 2);
   return mesh(p, geo, mat);
 }
+export function piston(root, a, b, r) {
+  const g = group(root);
+  const shell = cyl(g, 0, 0, 0, r, r, 1, mats.dark, 16),
+    rod = cyl(g, 0, 0, 0, r * 0.6, r * 0.6, 1, mats.silver, 16),
+    collar = cyl(g, 0, 0, 0, r * 1.08, r * 1.08, 0.1, mats.pin, 16);
+  const start = v(),
+    end = v(),
+    axis = v(),
+    up = v(0, 1, 0);
+  return () => {
+    a.getWorldPosition(start);
+    b.getWorldPosition(end);
+    root.worldToLocal(start);
+    root.worldToLocal(end);
+    axis.subVectors(end, start);
+    const distance = axis.length();
+    g.position.copy(start);
+    g.quaternion.setFromUnitVectors(up, axis.normalize());
+    const barrel = Math.min(distance * 0.83, r * 13.8);
+    shell.position.y = barrel / 2;
+    shell.scale.y = barrel;
+    collar.position.y = barrel - 0.03;
+    rod.position.y = (barrel + distance) / 2;
+    rod.scale.y = Math.max(0.02, distance - barrel);
+  };
+}
 export function crossPin(p, x, y, z, length, r = 0.12) {
   beam(p, [x, y, z - length / 2], [x, y, z + length / 2], r, mats.pin);
   for (const side of [-1, 1]) {

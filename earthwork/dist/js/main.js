@@ -3,6 +3,10 @@ import { EngineSound } from './audio.js';
 import { BUCKET_CAPACITY } from './excavator.js';
 import { TRUCK_CAPACITY } from './truck.js';
 import { MAX_FORK_HEIGHT } from './forklift.js';
+import { MAX_HOOK_HEIGHT } from './crane.js';
+import {
+  captureSite, restoreSite, readSiteSave, writeSiteSave, siteChangeKey, SiteSaveError,
+} from './site-save.js';
 
 const $ = (id) => document.getElementById(id),
   canvas = $('scene'),
@@ -19,6 +23,17 @@ let toastTimer = 0,
   hudSignature = '',
   lastTime,
   wasReady = false;
+let savedAt = null,
+  autosavedAt = null,
+  saveBusy = false,
+  saveError = '';
+const autosavePreference = 'earthwork.autosave';
+const autosaveIntervalMs = 60_000;
+let autosaveEnabled = readAutosavePreference(),
+  autosaveElapsed = 0,
+  lastAutosaveKey = null,
+  autosaveWrite = null,
+  autosaveError = '';
 function notice(message) {
   $('toast').textContent = message;
   $('toast').classList.add('show');
@@ -95,7 +110,12 @@ controls.forklift = [
     ],
   ],
 ];
-const vehicleOrder = Object.keys(controls);
+controls.crane = [
+  ['Slew jib', [['A', 'KeyA', 'Slew left'], ['D', 'KeyD', 'Slew right']]],
+  ['Trolley', [['W', 'KeyW', 'Move trolley out'], ['S', 'KeyS', 'Move trolley in']]],
+  ['Hoist', [['↑', 'ArrowUp', 'Raise hook'], ['↓', 'ArrowDown', 'Lower hook']]],
+  controls.truck[2],
+];
 const trackControls = [
   controls.truck[0],
   [
@@ -114,6 +134,8 @@ const trackControls = [
   ],
   ['Face tracks', [['C', 'KeyC', 'Face the tracks']]],
 ];
+controls.bulldozer = [trackControls[0], trackControls[1], controls.truck[2], controls.truck[3]];
+const vehicleOrder = Object.keys(controls);
 function controlDeck(vehicle, drivingTracks) {
   const list = $('control-groups');
   clearHeld();
@@ -172,13 +194,15 @@ function compass() {
 }
 function sync() {
   if (!game) return;
-  const { excavator, truck, forklift, vehicle } = game;
+  const { excavator, truck, forklift, crane, bulldozer, vehicle } = game;
   const digging = vehicle === 'excavator',
-    lifting = vehicle === 'forklift';
+    lifting = vehicle === 'forklift',
+    craning = vehicle === 'crane',
+    dozing = vehicle === 'bulldozer';
   const drivingTracks = digging && game.travelMode;
   const showDepth = digging && !drivingTracks;
   const layout = drivingTracks ? 'tracks' : vehicle;
-  const instrument = digging ? 'bucket' : lifting ? 'forklift' : 'truck';
+  const instrument = digging ? 'bucket' : vehicle;
   if (lastLayout !== layout) {
     lastLayout = layout;
     controlDeck(vehicle, drivingTracks);
@@ -187,14 +211,17 @@ function sync() {
     $('drive-mode').setAttribute('aria-pressed', String(drivingTracks));
     for (const name of vehicleOrder)
       $('choose-' + name).setAttribute('aria-pressed', String(name === vehicle));
-    $('load-label').textContent = digging ? 'Bucket load' : lifting ? 'Fork height' : 'Bed load';
-    $('secondary-label').textContent = showDepth ? 'Dig depth' : 'Speed';
-    $('secondary-note').textContent = showDepth ? 'BELOW GRADE' : 'GROUND SPEED';
+    $('load-label').textContent = {
+      excavator: 'Bucket load', forklift: 'Fork height', truck: 'Bed load', crane: 'Hook height', bulldozer: 'Blade',
+    }[vehicle];
+    document.querySelector('.progress-row').hidden = dozing;
+    $('secondary-label').textContent = craning ? 'Trolley radius' : showDepth ? 'Dig depth' : 'Speed';
+    $('secondary-note').textContent = craning ? 'FROM MAST' : showDepth ? 'BELOW GRADE' : 'GROUND SPEED';
     $('load-ticks').hidden = lifting;
     $('fork-spacing').hidden = !lifting;
     setIcon('load-icon', instrument);
     setIcon('action-icon', instrument);
-    setIcon('secondary-icon', showDepth ? 'depth' : 'gauge');
+    setIcon('secondary-icon', craning ? 'target' : showDepth ? 'depth' : 'gauge');
     $('hint').innerHTML =
       svg('mouse') +
       (digging
@@ -215,32 +242,47 @@ function sync() {
     Math.round((job === 0 ? game.loaded : job === 1 ? game.hauled : 2) * 50)
   );
   let progressText = progress + '%';
-  if (lifting) {
+  if (dozing) {
+    title = 'Push a windrow';
+    description = 'Drive forward with the blade down to push soil into a ridge. Raise it to travel.';
+  }
+  if (lifting || craning) {
     const count = game.palletsDelivered,
-      total = game.freightCount;
+      total = game.freightCount,
+      held = game.machines[vehicle].held;
     title = count === total ? 'Bay stocked' : 'Supply run';
     description =
       count === total
         ? 'All loaded pallets are in the striped bay.'
-        : forklift.held
-          ? `Carry the ${forklift.held.home.label.toLowerCase()} to the striped pallet bay.`
-          : 'Move the three loaded pallets into the striped bay.';
+        : held
+          ? `Carry the ${held.home.label.toLowerCase()} to the striped pallet bay.`
+          : craning
+            ? 'Lower the hook over a loaded pallet and attach it.'
+            : 'Move the three loaded pallets into the striped bay.';
     progress = Math.round((count / total) * 100);
     progressText = `${count} / ${total}`;
   }
-  const fraction = digging
-    ? excavator.load / BUCKET_CAPACITY
-    : lifting
-      ? forklift.height / MAX_FORK_HEIGHT
-      : truck.fill / TRUCK_CAPACITY;
-  const load = digging
-    ? Math.round(fraction * 100)
-    : lifting
-      ? forklift.height.toFixed(1)
-      : truck.fill.toFixed(1);
-  const unit = digging ? '%' : lifting ? 'm' : 'm³';
+  let fraction, load, unit;
+  if (digging) {
+    fraction = excavator.load / BUCKET_CAPACITY;
+    load = Math.round(fraction * 100);
+    unit = '%';
+  } else if (vehicle === 'truck') {
+    fraction = truck.fill / TRUCK_CAPACITY;
+    load = truck.fill.toFixed(1);
+    unit = 'm³';
+  } else if (dozing) {
+    fraction = bulldozer.bladeLift;
+    load = fraction === 0 ? 'Down' : fraction === 1 ? 'Up' : Math.round(fraction * 100);
+    unit = typeof load === 'number' ? '%' : '';
+  } else {
+    const height = craning ? crane.hookHeight : forklift.height;
+    fraction = height / (craning ? MAX_HOOK_HEIGHT : MAX_FORK_HEIGHT);
+    load = height.toFixed(1);
+    unit = 'm';
+  }
   const p = excavator.point();
-  const secondary = showDepth
+  const secondary = craning ? crane.radius.toFixed(1) : showDepth
     ? game.terrain.depth(p.x, p.z).toFixed(1)
     : String(Math.round(Math.abs(game.machines[vehicle].speed) * 3.6));
   let action,
@@ -254,7 +296,9 @@ function sync() {
       : forklift.held
         ? 'Set down pallet'
         : 'Pick up pallet';
-  } else if (!digging) action = truck.tipping ? 'Lower bed' : 'Tip bed';
+  } else if (craning) action = crane.held ? 'Unhook pallet' : 'Hook pallet';
+  else if (dozing) action = bulldozer.bladeRaised ? 'Lower blade' : 'Raise blade';
+  else if (!digging) action = truck.tipping ? 'Lower bed' : 'Tip bed';
   else if (game.anim) {
     action = { aim: 'Aiming…', scoop: 'Scooping…', dump: 'Emptying…' }[game.anim.name];
     disabled = true;
@@ -288,7 +332,7 @@ function sync() {
     $('task-percent').textContent = progressText;
     document.querySelector('.progress-track').setAttribute('aria-valuenow', String(progress));
     $('load-value').innerHTML = load + `<span>${unit}</span>`;
-    $('secondary-value').innerHTML = secondary + `<span>${showDepth ? 'm' : 'km/h'}</span>`;
+    $('secondary-value').innerHTML = secondary + `<span>${showDepth || craning ? 'm' : 'km/h'}</span>`;
     if (drivingTracks)
       $('secondary-note').textContent = `TRACKS ${String(trackHeading).padStart(3, '0')}°`;
     if (lifting) $('fork-spacing').textContent = `SPACING ${spacing} cm`;
@@ -309,11 +353,148 @@ function clearHeld() {
   game?.clearInput();
   document.querySelectorAll('.held').forEach((b) => b.classList.remove('held'));
 }
-const guide = `<p>Click the ground or the truck to position the bucket. Drag the view to look around the cab.</p><h3>Excavator</h3><p>Choose Dig or Drive, or press T to switch. In Drive, the tracks keep their heading when you swing the cab. Press C to face forward along them.</p><dl><div><dt>Drive forward / reverse</dt><dd>W / S</dd></div><div><dt>Turn tracks left / right</dt><dd>A / D</dd></div><div><dt>Swing cab while driving</dt><dd>Q / E</dd></div></dl><h3>Dig controls</h3><dl><div><dt>Swing left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower boom</dt><dd>W / S</dd></div><div><dt>Extend / retract stick</dt><dd>↑ / ↓</dd></div><div><dt>Curl / open bucket</dt><dd>Q / E</dd></div><div><dt>Scoop or dump soil</dt><dd>Space</dd></div></dl><h3>Dump truck</h3><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Tip / lower bed when stopped</dt><dd>Space</dd></div></dl><h3>Forklift</h3><p>Approach from any of the four sides. Match the fork spacing to the openings and drive straight in with the forks low. The spacing gauge measures between the centers of the forks. Back clear of the pallet to use the full range. Lift it, carry it to the striped bay, then lower it onto the ground.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower forks</dt><dd>↑ / ↓</dd></div><div><dt>Narrow / spread forks</dt><dd>Q / E</dd></div><div><dt>Pick up / set down when stopped</dt><dd>Space</dd></div></dl><h3>All vehicles</h3><dl><div><dt>Switch cab</dt><dd>V</dd></div><div><dt>Toggle fullscreen</dt><dd>F</dd></div><div><dt>Center view</dt><dd>C</dd></div><div><dt>Pause</dt><dd>P / Esc</dd></div></dl>`;
-function setPanel(next) {
-  if (!wasReady) return;
+const guide = `<p>Click the ground or the truck to position the bucket. Drag the view to look around the cab.</p><h3>Excavator</h3><p>Choose Dig or Drive, or press T to switch. In Drive, the tracks keep their heading when you swing the cab. Press C to face forward along them.</p><dl><div><dt>Drive forward / reverse</dt><dd>W / S</dd></div><div><dt>Turn tracks left / right</dt><dd>A / D</dd></div><div><dt>Swing cab while driving</dt><dd>Q / E</dd></div></dl><h3>Dig controls</h3><dl><div><dt>Swing left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower boom</dt><dd>W / S</dd></div><div><dt>Extend / retract stick</dt><dd>↑ / ↓</dd></div><div><dt>Curl / open bucket</dt><dd>Q / E</dd></div><div><dt>Scoop or dump soil</dt><dd>Space</dd></div></dl><h3>Dump truck</h3><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Tip / lower bed when stopped</dt><dd>Space</dd></div></dl><h3>Forklift</h3><p>Approach from any of the four sides. Match the fork spacing to the openings and drive straight in with the forks low. The spacing gauge measures between the centers of the forks. Back clear of the pallet to use the full range. Lift it, carry it to the striped bay, then lower it onto the ground.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower forks</dt><dd>↑ / ↓</dd></div><div><dt>Narrow / spread forks</dt><dd>Q / E</dd></div><div><dt>Pick up / set down when stopped</dt><dd>Space</dd></div></dl><h3>Tower crane</h3><p>The hook starts over the bagged cement. Attach the pallet, lift it clear, then swing it over the striped bay. Lower it to the ground and unhook it to count the delivery.</p><dl><div><dt>Slew left / right</dt><dd>A / D</dd></div><div><dt>Trolley out / in</dt><dd>W / S</dd></div><div><dt>Raise / lower hook</dt><dd>↑ / ↓</dd></div><div><dt>Hook / unhook pallet</dt><dd>Space</dd></div></dl><h3>Bulldozer</h3><p>Start with the blade down and drive into the dirt pile ahead. The blade cuts a path and leaves a ridge of loose soil. Raise the blade or reverse to leave the ridge in place.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower blade</dt><dd>Space</dd></div></dl><h3>All vehicles</h3><dl><div><dt>Switch cab</dt><dd>V</dd></div><div><dt>Toggle fullscreen</dt><dd>F</dd></div><div><dt>Center view</dt><dd>C</dd></div><div><dt>Pause</dt><dd>P / Esc</dd></div></dl>`;
+function savedTime(time) {
+  return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+async function loadSavedSite(continueLatest = false) {
+  const [manual, automatic] = await Promise.all([readSiteSave(), readSiteSave('autosave')]);
+  savedAt = manual?.savedAt ?? null;
+  autosavedAt = automatic?.savedAt ?? null;
+  const newestIsAuto = automatic !== undefined && (manual === undefined || autosavedAt > savedAt);
+  const candidates = continueLatest && newestIsAuto ? [automatic, manual] : [manual, automatic];
+  let loadError;
+  for (const state of candidates) {
+    if (state === undefined) continue;
+    try {
+      restoreSite(game, state);
+    } catch (error) {
+      if (!continueLatest) throw error;
+      loadError ??= error;
+      if (state === automatic) autosavedAt = null;
+      else savedAt = null;
+      continue;
+    }
+    autosaveElapsed = 0;
+    lastAutosaveKey = state === automatic ? siteChangeKey(game) : null;
+    const kind = state === automatic ? 'autosave' : 'save';
+    return `Loaded your ${kind} from ${savedTime(state.savedAt)}.`;
+  }
+  if (loadError) throw loadError;
+  return null;
+}
+function saveProblem(error, action) {
+  if (error instanceof SiteSaveError) return error.message;
+  if (error?.name === 'QuotaExceededError')
+    return 'Browser storage is full. Free space and try again.';
+  return `Could not ${action} the site. Check that this browser allows site storage and try again.`;
+}
+function readAutosavePreference() {
+  try {
+    return localStorage.getItem(autosavePreference) !== 'false';
+  } catch {
+    return false;
+  }
+}
+function showAutosaveSetting() {
+  $('autosave').checked = autosaveEnabled;
+  const detail = autosavedAt === null
+    ? 'Keeps a separate checkpoint while you play.'
+    : 'Last autosave · ' + savedTime(autosavedAt);
+  $('autosave-detail').textContent = autosaveError || detail;
+  const load = $('load-site');
+  if (load && !saveBusy) load.disabled = savedAt === null && autosavedAt === null;
+}
+function setAutosaveEnabled(enabled) {
+  autosaveEnabled = enabled;
+  autosaveElapsed = 0;
+  lastAutosaveKey = null;
+  autosaveError = '';
+  showAutosaveSetting();
+}
+$('autosave').addEventListener('change', (event) => {
+  const enabled = event.target.checked;
+  try {
+    localStorage.setItem(autosavePreference, String(enabled));
+    setAutosaveEnabled(enabled);
+  } catch {
+    autosaveError = 'Could not store the autosave setting in this browser.';
+    showAutosaveSetting();
+  }
+});
+window.addEventListener('storage', (event) => {
+  if (event.key !== autosavePreference && event.key !== null) return;
+  setAutosaveEnabled(readAutosavePreference());
+  // An idle tab should only write over another tab's checkpoint after its own yard changes.
+  if (autosaveEnabled && wasReady) lastAutosaveKey = siteChangeKey(game);
+});
+async function saveAutomatically() {
+  try {
+    const key = siteChangeKey(game);
+    if (key === lastAutosaveKey) return;
+    const state = captureSite(game);
+    await writeSiteSave(state, 'autosave');
+    autosavedAt = state.savedAt;
+    lastAutosaveKey = key;
+    autosaveError = '';
+  } catch (error) {
+    const message = saveProblem(error, 'autosave');
+    if (message !== autosaveError && !dialog.open) notice(message);
+    autosaveError = message;
+  }
+  showAutosaveSetting();
+}
+function advanceAutosave(elapsedMs) {
+  if (!autosaveEnabled) return;
+  autosaveElapsed += elapsedMs;
+  if (autosaveElapsed < autosaveIntervalMs) return;
+  autosaveElapsed %= autosaveIntervalMs;
+  if (!autosaveWrite) {
+    autosaveWrite = saveAutomatically().finally(() => {
+      autosaveWrite = null;
+    });
+  }
+}
+async function useSave(action) {
+  if (saveBusy) return;
+  saveBusy = true;
+  const dialogControls = dialog.querySelectorAll('button, input');
+  const focused = document.activeElement;
+  for (const control of dialogControls) control.disabled = true;
+  $('save-status').textContent = action === 'save' ? 'Saving site…' : 'Loading site…';
+  let message;
+  try {
+    await autosaveWrite;
+    if (action === 'save') {
+      const state = captureSite(game);
+      await writeSiteSave(state);
+      savedAt = state.savedAt;
+      message = 'Site saved in this browser · ' + savedTime(savedAt);
+    } else {
+      message = await loadSavedSite();
+      if (message) {
+        sync();
+        game.render();
+      } else message = 'There is no saved site in this browser.';
+    }
+    saveError = '';
+  } catch (error) {
+    saveError = saveProblem(error, action);
+    message = saveError;
+  } finally {
+    saveBusy = false;
+    for (const control of dialogControls) control.disabled = false;
+    showAutosaveSetting();
+    $('save-status').textContent = message;
+    focused?.focus({ preventScroll: true });
+  }
+}
+function setPanel(next, message) {
+  if (!wasReady || saveBusy) return;
   game.paused = true;
   clearHeld();
+  pointer = null;
+  canvas.classList.remove('dragging');
   sound.pause(true);
   $('dialog-tag').textContent = next === 'guide' ? 'FIELD MANUAL' : 'NORTH YARD';
   $('dialog-heading').textContent =
@@ -326,8 +507,16 @@ function setPanel(next) {
     next === 'guide'
       ? guide
       : next === 'reset'
-        ? '<p>Restarting clears the excavation, all vehicle loads, pallet positions, and site progress.</p>'
-        : '<p>Your vehicles and the worksite are on hold.</p>';
+        ? '<p>Restarting clears the excavation, all vehicle loads, pallet positions, and site progress.</p>' +
+          (savedAt ? '<p>You can return to your last save from the pause menu.</p>' : '')
+        : '<p id="save-status" role="status"></p>';
+  $('autosave-setting').hidden = next !== 'pause';
+  if (next === 'pause') {
+    const slot = savedAt === null
+      ? 'Save site creates a manual checkpoint in this browser.'
+      : 'Last manual save · ' + savedTime(savedAt);
+    $('save-status').textContent = message || saveError || slot;
+  }
   $('dialog-actions').replaceChildren();
   const make = (label, fn, primary = false) => {
     const b = document.createElement('button');
@@ -335,11 +524,13 @@ function setPanel(next) {
     b.classList.toggle('primary', primary);
     b.addEventListener('click', fn);
     $('dialog-actions').append(b);
+    return b;
   };
   if (next === 'reset') {
     make('Keep playing', closePanel, true);
     make('Restart site', () => {
       game.reset();
+      autosaveElapsed = 0;
       hudSignature = '';
       lastLayout = '';
       closePanel();
@@ -348,11 +539,18 @@ function setPanel(next) {
     });
   } else {
     make(next === 'guide' ? 'Back to cab' : 'Resume', closePanel, true);
-    if (next === 'pause') make('Restart site', () => setPanel('reset'));
+    if (next === 'pause') {
+      make('Restart site', () => setPanel('reset'));
+      make('Save site', () => useSave('save'));
+      const load = make('Load site', () => useSave('load'));
+      load.id = 'load-site';
+      showAutosaveSetting();
+    }
   }
   if (!dialog.open) dialog.showModal();
 }
 function closePanel() {
+  if (saveBusy) return;
   if (dialog.open) dialog.close();
   if (game) game.paused = false;
   sound.pause(false);
@@ -613,23 +811,34 @@ try {
     if (wasReady && game.paused) game.render();
   }).observe(canvas);
   await game.ready;
+  let restored;
+  try {
+    restored = await loadSavedSite(true);
+  } catch (error) {
+    saveError = saveProblem(error, 'load');
+    lastAutosaveKey = siteChangeKey(game);
+    notice(saveError);
+  }
   game.render();
   wasReady = true;
   sync();
   $('loading').classList.add('done');
+  if (restored) setPanel('pause', restored);
   let hudTime = 0;
   const frame = (time) => {
-    const dt = lastTime === undefined ? 0 : Math.max(0, Math.min(0.12, (time - lastTime) / 1000));
+    const elapsedMs = lastTime === undefined ? 0 : Math.max(0, time - lastTime);
     lastTime = time;
     if (!document.hidden && !game.paused) {
+      const dt = Math.min(0.12, elapsedMs / 1000);
       game.tick(dt);
+      advanceAutosave(elapsedMs);
       hudTime += dt;
       if (hudTime > 0.055) {
         hudTime = 0;
         sync();
         sound.update(
           game.vehicle,
-          game.vehicle !== 'excavator'
+          game.vehicle === 'truck' || game.vehicle === 'forklift'
             ? Math.min(1, Math.abs(game.machines[game.vehicle].speed) / 5)
             : game.anim || game.keys.size
               ? 0.72

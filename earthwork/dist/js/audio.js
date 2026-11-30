@@ -102,7 +102,7 @@ export class EngineSound {
   update(vehicle, effort, driveSpeed) {
     this.setReversing(vehicle !== 'excavator' && driveSpeed < 0);
     if (!this.enabled || this.paused || !this.ctx) return;
-    const f = { truck: 32, forklift: 44, excavator: 37 }[vehicle] + effort * 23;
+    const f = { truck: 32, forklift: 44, excavator: 37, crane: 52, bulldozer: 30 }[vehicle] + effort * 23;
     this.motor.frequency.setTargetAtTime(f, this.ctx.currentTime, 0.2);
     this.harmonic.frequency.setTargetAtTime(f * 2.02, this.ctx.currentTime, 0.2);
     this.filter.frequency.setTargetAtTime(170 + effort * 170, this.ctx.currentTime, 0.15);

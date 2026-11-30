@@ -18,8 +18,14 @@ export const PALLET_WIDTH = 1.34,
   SLOT_TOP = 0.143;
 export const PALLET_BLOCK = { x: 0.54, z: 0.48, width: 0.16, depth: 0.17 };
 export const DELIVERY_BAY = fixedFootprint(15.8, -5.7, 3.05, 3.15);
+export const FORKLIFT_START = { x: 17, z: -14.5, yaw: Math.PI };
+const palletOffset = 2.03;
 const loads = [
-  { label: 'Water drums', kind: 'water', x: 7.43, z: -5.7, yaw: -Math.PI / 2 },
+  {
+    label: 'Water drums', kind: 'water', yaw: FORKLIFT_START.yaw,
+    x: FORKLIFT_START.x - palletOffset * Math.sin(FORKLIFT_START.yaw),
+    z: FORKLIFT_START.z - palletOffset * Math.cos(FORKLIFT_START.yaw),
+  },
   { label: 'Form oil drums', kind: 'oil', x: 9.6, z: -2.96, yaw: -Math.PI / 2 },
   { label: 'Bagged cement', kind: 'cement', x: 13.25, z: -9.75, yaw: -Math.PI / 2 },
   { label: 'Empty pallets', layers: 4, x: -11, z: -17.4, yaw: 0 },
@@ -140,11 +146,11 @@ export function resetCargo(scene, terrain, cargo) {
     root.position.y = supportHeight(terrain, cargoFootprint(load));
   }
 }
-export function deliveredCount(cargo, held) {
+export function deliveredCount(cargo, scene) {
   return cargo.filter(
     (load) =>
       load.home.kind &&
-      load !== held &&
+      load.root.parent === scene &&
       corners(cargoFootprint(load)).every(([x, z]) => containsPoint(DELIVERY_BAY, x, z))
   ).length;
 }
