@@ -8,6 +8,15 @@ export const TRACK_GAUGE = 2.12,
 export const SHOE_COUNT = 48,
   SHOE_PITCH = (2 * (TRACK_RUN + Math.PI * TRACK_RADIUS)) / SHOE_COUNT;
 const saturate = (value) => Math.max(0, Math.min(1, value));
+export const STEEL_TRACK = {
+  gauge: TRACK_GAUGE, width: TRACK_WIDTH, pitch: SHOE_PITCH,
+  contactLength: TRACK_RUN, centerZ: 0, contactPhase: 1.5 * TRACK_RUN + Math.PI * TRACK_RADIUS,
+  imprint(across, along) {
+    const shoe = along / SHOE_PITCH;
+    const gap = Math.abs(shoe - Math.round(shoe)) * SHOE_PITCH;
+    return 43 + 49 * saturate((0.089 - gap) / 0.025) + 155 * saturate((0.049 - gap) / 0.027);
+  },
+};
 
 // Shared by the wheel model and the imprint it leaves in the soil.
 export function tireProfile(radius, width, lugs, slope = 0) {
@@ -30,29 +39,27 @@ export class TreadMarks {
     this.dirty = new T.Box2();
     this.revision = 0;
   }
-  record(chassis, distances, lastDistance) {
+  record(chassis, distances, lastDistance, track = STEEL_TRACK) {
+    const { gauge, width, pitch, contactLength, centerZ, contactPhase } = track;
     if (
-      distances.every((distance, i) => Math.abs(distance - lastDistance[i]) < SHOE_PITCH * 0.4)
+      distances.every((distance, i) => Math.abs(distance - lastDistance[i]) < pitch * 0.4)
     )
       return;
     const yaw = chassis.rotation.y,
       cos = Math.cos(yaw),
       sin = Math.sin(yaw);
+    const edgeScale = width / TRACK_WIDTH;
     for (let i = 0; i < 2; i++) {
-      const offset = (i - 0.5) * TRACK_GAUGE;
-      const x = chassis.position.x + cos * offset,
-        z = chassis.position.z - sin * offset;
+      const offset = (i - 0.5) * gauge;
+      const x = chassis.position.x + cos * offset + sin * centerZ,
+        z = chassis.position.z - sin * offset + cos * centerZ;
       // A shoe on the lower run stays planted as the chassis moves over it.
-      const phase = 1.5 * TRACK_RUN + Math.PI * TRACK_RADIUS - distances[i];
-      this.paint(x, z, yaw, TRACK_WIDTH / 2, TRACK_RUN / 2, (across, along, old) => {
+      const phase = contactPhase - distances[i];
+      this.paint(x, z, yaw, width / 2, contactLength / 2, (across, along, old) => {
         const edge =
-          saturate((TRACK_WIDTH / 2 - Math.abs(across)) / 0.042) *
-          saturate((TRACK_RUN / 2 - Math.abs(along)) / 0.055);
-        const shoe = (along + phase) / SHOE_PITCH;
-        const gap = Math.abs(shoe - Math.round(shoe)) * SHOE_PITCH;
-        const plate = saturate((0.089 - gap) / 0.025);
-        const cleat = saturate((0.049 - gap) / 0.027);
-        return Math.max(old, Math.round(edge * (43 + 49 * plate + 155 * cleat)));
+          saturate((width / 2 - Math.abs(across)) / (0.042 * edgeScale)) *
+          saturate((contactLength / 2 - Math.abs(along)) / (0.055 * edgeScale));
+        return Math.max(old, Math.round(edge * track.imprint(across, along + phase)));
       });
       lastDistance[i] = distances[i];
     }

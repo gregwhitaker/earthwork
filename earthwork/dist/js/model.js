@@ -90,6 +90,13 @@ export function profile(p, points, width, mat = mats.yellow, { z = 0, bevel = 0.
   geo.translate(0, 0, z - width / 2);
   return mesh(p, geo, mat);
 }
+// Extrude a side elevation across a vehicle, with positive profile X facing forward.
+export function sidePlate(parent, x, y, z, outline, width, material, bevel = 0.02) {
+  const plate = profile(parent, outline, width, material, { bevel });
+  plate.position.set(x, y, z);
+  plate.rotation.y = Math.PI / 2;
+  return plate;
+}
 export function piston(root, a, b, r) {
   const g = group(root);
   const shell = cyl(g, 0, 0, 0, r, r, 1, mats.dark, 16),

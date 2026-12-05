@@ -793,13 +793,13 @@ dialog dd {
     right: 32px;
   }
 }
-@media (max-width: 1250px) {
+@media (max-width: 1360px) {
   .site-name,
   .tool-rule {
     display: none;
   }
 }
-@media (min-width: 901px) and (max-width: 1120px) {
+@media (min-width: 901px) and (max-width: 1220px) {
   .topbar { gap: 10px; padding-inline: 16px; }
   .vehicle-select button { padding-inline: 7px; gap: 5px; }
 }
@@ -1170,10 +1170,10 @@ dialog dd {
     width: 30px;
   }
 }
-@media (min-width: 621px) and (max-width: 980px) {
+@media (min-width: 621px) and (max-width: 1070px) {
   .brand div { display: none; }
 }
-@media (min-width: 621px) and (max-width: 850px) {
+@media (min-width: 621px) and (max-width: 940px) {
   .vehicle-select button {
     padding-inline: 5px;
     gap: 4px;
@@ -1191,7 +1191,7 @@ dialog dd {
     padding-inline: 11px;
   }
 }
-@media (min-width: 621px) and (max-width: 670px) {
+@media (min-width: 621px) and (max-width: 750px) {
   .vehicle-select .icon { display: none; }
 }
 @media (max-width: 620px) {
@@ -1213,6 +1213,9 @@ dialog dd {
     padding-inline: 2px;
   }
 }
-@media (max-width: 460px) {
+@media (max-width: 510px) {
   .vehicle-select .icon { display: none; }
+}
+@media (max-width: 380px) {
+  .vehicle-select button { white-space: normal; line-height: 1.05; }
 }

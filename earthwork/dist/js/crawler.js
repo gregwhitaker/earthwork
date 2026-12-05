@@ -7,6 +7,7 @@ import {
   TRACK_RADIUS,
   SHOE_COUNT,
   SHOE_PITCH,
+  STEEL_TRACK,
 } from './tread-marks.js';
 import { group, box, cyl, batch, mats } from './model.js';
 
@@ -71,15 +72,20 @@ function undercarriage(chassis) {
   }
   box(base, 0, 0.67, 0, 1.98, 0.39, 2.51, mats.dark);
   batch(base);
-  return [trackBelt(chassis, -TRACK_GAUGE / 2), trackBelt(chassis, TRACK_GAUGE / 2)];
+  return {
+    profile: STEEL_TRACK,
+    belts: [-1, 1].map((side) => trackBelt(chassis, side * TRACK_GAUGE / 2)),
+  };
 }
 
 export class Crawler {
-  constructor(scene, travelSpeed, pivotSpeed) {
+  constructor(scene, travelSpeed, pivotSpeed, buildTracks = undercarriage) {
     this.chassis = group(scene);
     this.travelSpeed = travelSpeed;
     this.pivotSpeed = pivotSpeed;
-    this.belts = undercarriage(this.chassis);
+    const tracks = buildTracks(this.chassis);
+    this.trackProfile = tracks.profile;
+    this.belts = tracks.belts;
   }
   resetTracks() {
     this.stopTracks();
@@ -103,7 +109,7 @@ export class Crawler {
     };
     this.leftSpeed = accelerate(this.leftSpeed, travel - differential);
     this.rightSpeed = accelerate(this.rightSpeed, travel + differential);
-    const rotation = ((this.rightSpeed - this.leftSpeed) * dt) / TRACK_GAUGE;
+    const rotation = ((this.rightSpeed - this.leftSpeed) * dt) / this.trackProfile.gauge;
     const distance = this.speed * dt;
     if (!moveChassis(this.chassis, dt, distance, rotation, terrain, () => allowed(this))) {
       this.stopTracks();
@@ -113,7 +119,7 @@ export class Crawler {
     this.trackDistances[0] += this.leftSpeed * dt;
     this.trackDistances[1] += this.rightSpeed * dt;
     this.belts.forEach((setDistance, i) => setDistance(this.trackDistances[i]));
-    terrain.treadMarks.record(this.chassis, this.trackDistances, this.lastTrackDistances);
+    terrain.treadMarks.record(this.chassis, this.trackDistances, this.lastTrackDistances, this.trackProfile);
     return distance;
   }
 }

@@ -1,9 +1,10 @@
-const version = 3;
+const version = 4;
 const progressNumbers = ['loaded', 'hauled', 'dischargeClock'];
 const siteNumbers = ['time', ...progressNumbers];
 const armAxes = ['yaw', 'reach', 'tipY', 'curl'];
 const excavatorNumbers = [...armAxes, 'load', 'leftSpeed', 'rightSpeed'];
 const bulldozerNumbers = ['leftSpeed', 'rightSpeed', 'bladeLift'];
+const skidSteerNumbers = ['leftSpeed', 'rightSpeed', 'lift', 'tilt', 'load'];
 const driveNumbers = ['speed', 'steer'];
 const craneAxes = ['yaw', 'radius', 'hookHeight'];
 
@@ -26,8 +27,17 @@ function wheeledVehicle(machine) {
   };
 }
 
+function trackedVehicle(machine, fields) {
+  return {
+    ...chassis(machine.chassis),
+    ...pick(machine, fields),
+    trackDistances: [...machine.trackDistances],
+    lastTrackDistances: [...machine.lastTrackDistances],
+  };
+}
+
 function captureProgress(game) {
-  const { excavator, truck, forklift, crane, bulldozer } = game;
+  const { excavator, truck, forklift, crane, bulldozer, skidSteer } = game;
   return {
     ...pick(game, progressNumbers),
     vehicle: game.vehicle,
@@ -50,13 +60,8 @@ function captureProgress(game) {
       held: game.cargo.indexOf(forklift.held),
     },
     crane: { ...pick(crane, craneAxes), held: game.cargo.indexOf(crane.held) },
-    bulldozer: {
-      ...chassis(bulldozer.root),
-      ...pick(bulldozer, bulldozerNumbers),
-      bladeRaised: bulldozer.bladeRaised,
-      trackDistances: [...bulldozer.trackDistances],
-      lastTrackDistances: [...bulldozer.lastTrackDistances],
-    },
+    bulldozer: trackedVehicle(bulldozer, [...bulldozerNumbers, 'bladeRaised']),
+    skidSteer: trackedVehicle(skidSteer, [...skidSteerNumbers, 'dumping']),
     // A carried pallet's pose is local to its fork carriage or crane hook.
     cargo: game.cargo.map(({ root }) => ({
       position: root.position.toArray(),
@@ -97,6 +102,9 @@ const numericFields = (value, keys) => keys.every((key) => finite(value?.[key]))
 const list = (value, length, valid = finite) =>
   Array.isArray(value) && value.length === length && Array.from(value).every(valid);
 const validChassis = (state) => list(state?.position, 3) && finite(state.heading);
+const validTrackedVehicle = (state, fields) =>
+  validChassis(state) && numericFields(state, fields) && list(state.trackDistances, 2) &&
+  list(state.lastTrackDistances, 2, (n) => finite(n) || Number.isNaN(n));
 const validWheeledVehicle = (state, machine) =>
   validChassis(state) &&
   numericFields(state, driveNumbers) &&
@@ -136,8 +144,8 @@ function check(condition) {
 }
 
 function validateSite(game, state) {
-  if (![1, 2, version].includes(state?.version)) throw new SiteSaveError('This save uses an unknown format.');
-  const { excavator, truck, forklift, crane, bulldozer, terrain } = state;
+  if (![1, 2, 3, version].includes(state?.version)) throw new SiteSaveError('This save uses an unknown format.');
+  const { excavator, truck, forklift, crane, bulldozer, skidSteer, terrain } = state;
   check(Number.isSafeInteger(state.savedAt) && state.savedAt > 0);
   check(numericFields(state, siteNumbers) && list(state.view, 2) && list(state.digSpot, 3));
   check(typeof state.vehicle === 'string' && Object.hasOwn(game.machines, state.vehicle));
@@ -148,10 +156,15 @@ function validateSite(game, state) {
   check(list(excavator.trackDistances, 2));
   if (state.version < 3) check(state.vehicle !== 'bulldozer');
   else {
-    check(validChassis(bulldozer) && numericFields(bulldozer, bulldozerNumbers));
+    check(validTrackedVehicle(bulldozer, bulldozerNumbers));
     check(typeof bulldozer.bladeRaised === 'boolean' && bulldozer.bladeLift >= 0 && bulldozer.bladeLift <= 1);
-    check(list(bulldozer.trackDistances, 2));
-    check(list(bulldozer.lastTrackDistances, 2, (n) => finite(n) || Number.isNaN(n)));
+  }
+  if (state.version < 4) check(state.vehicle !== 'skidSteer');
+  else {
+    check(validTrackedVehicle(skidSteer, skidSteerNumbers));
+    check(skidSteer.lift >= 0 && skidSteer.lift <= 1 && Math.abs(skidSteer.tilt) <= Math.PI / 2);
+    check(skidSteer.load >= 0 && skidSteer.load <= game.skidSteer.bucketCapacity);
+    check(typeof skidSteer.dumping === 'boolean' && (!skidSteer.dumping || skidSteer.load > 0));
   }
   check(validWheeledVehicle(truck, game.truck) && numericFields(truck, ['tip', 'fill']));
   check(typeof truck.tipping === 'boolean');
@@ -198,10 +211,18 @@ function restoreWheeledVehicle(machine, state) {
   machine.wheels.forEach((wheel, i) => wheel.rotation.set(...state.wheels[i], 0));
 }
 
+function restoreTracks(machine, state, fields) {
+  restoreChassis(machine.chassis, state);
+  Object.assign(machine, pick(state, fields));
+  machine.trackDistances = [...state.trackDistances];
+  machine.lastTrackDistances = [...state.lastTrackDistances];
+  machine.belts.forEach((setDistance, i) => setDistance(machine.trackDistances[i]));
+}
+
 export function restoreSite(game, state) {
   // Reject an incompatible save before changing anything in the current yard.
   validateSite(game, state);
-  const { excavator, truck, forklift, crane, bulldozer, terrain } = game;
+  const { excavator, truck, forklift, crane, bulldozer, skidSteer, terrain } = game;
   const ground = state.terrain;
   terrain.setSurface(ground.heights, ground.looseness);
   terrain.treadMarks.depth.set(ground.treads);
@@ -237,15 +258,19 @@ export function restoreSite(game, state) {
   });
   forklift.pose();
   crane.pose();
-  if (state.version < 3) game.parkBulldozer();
-  else {
-    restoreChassis(bulldozer.root, state.bulldozer);
-    Object.assign(bulldozer, pick(state.bulldozer, [...bulldozerNumbers, 'bladeRaised']));
-    bulldozer.trackDistances = [...state.bulldozer.trackDistances];
-    bulldozer.lastTrackDistances = [...state.bulldozer.lastTrackDistances];
-    bulldozer.belts.forEach((setDistance, i) => setDistance(bulldozer.trackDistances[i]));
+  if (state.version < 4) skidSteer.reset();
+  if (state.version < 3) {
+    bulldozer.reset();
+    game.parkCrawler(bulldozer);
+  } else {
+    restoreTracks(bulldozer, state.bulldozer, [...bulldozerNumbers, 'bladeRaised']);
     bulldozer.poseBlade();
-    game.pushDustDistance = 0;
+  }
+  game.pushDustDistance = 0;
+  if (state.version < 4) game.parkCrawler(skidSteer);
+  else {
+    restoreTracks(skidSteer, state.skidSteer, [...skidSteerNumbers, 'dumping']);
+    skidSteer.poseBucket();
   }
 
   game.clearInput();

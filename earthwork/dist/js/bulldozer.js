@@ -8,7 +8,7 @@ import {
   bar,
   beam,
   cyl,
-  profile,
+  sidePlate,
   placard,
   wording,
   batch,
@@ -20,14 +20,6 @@ import {
 
 const BLADE_WIDTH = 3.92;
 const badge = wording('D6', { fg: '#ffca45', bg: '#292e29' });
-
-// Extrude a side elevation across the machine, with positive profile X facing forward.
-function sidePlate(parent, x, y, z, outline, width, material, bevel = 0.02) {
-  const plate = profile(parent, outline, width, material, { bevel });
-  plate.position.set(x, y, z);
-  plate.rotation.y = Math.PI / 2;
-  return plate;
-}
 
 function tractor(root) {
   const body = group(root);
@@ -193,6 +185,7 @@ export class Bulldozer extends Crawler {
   }
   reset() {
     this.resetTracks();
+    this.root.position.set(-12, 0, 19.4);
     this.root.rotation.set(0, 0, 0);
     this.bladeRaised = false;
     this.bladeLift = 0;

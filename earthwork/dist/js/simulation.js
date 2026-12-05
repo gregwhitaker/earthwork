@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { Forklift } from './forklift.js';
 import { Bulldozer } from './bulldozer.js';
+import { SkidSteer } from './skid-steer.js';
 import { TowerCrane } from './crane.js';
 import { createCargo, resetCargo, cargoFootprint, deliveredCount } from './cargo.js';
 import {
@@ -158,6 +159,7 @@ export class Simulation {
     this.yard = makeYard(this.scene, this.terrain);
     this.excavator = new Excavator(this.scene);
     this.bulldozer = new Bulldozer(this.scene);
+    this.skidSteer = new SkidSteer(this.scene);
     this.truck = new Truck(this.scene);
     this.cargo = createCargo(this.scene);
     this.freightCount = this.cargo.filter((load) => load.home.kind).length;
@@ -173,7 +175,7 @@ export class Simulation {
     );
     this.machines = {
       excavator: this.excavator, truck: this.truck, forklift: this.forklift, crane: this.crane,
-      bulldozer: this.bulldozer,
+      bulldozer: this.bulldozer, skidSteer: this.skidSteer,
     };
     this.dirt = new DirtParticles(this.scene);
     this.footprint = group(this.scene);
@@ -212,7 +214,11 @@ export class Simulation {
     resetCargo(this.scene, this.terrain, this.cargo);
     this.forklift.reset();
     this.crane.reset();
-    this.parkBulldozer();
+    this.bulldozer.reset();
+    this.skidSteer.reset();
+    this.parkCrawler(this.bulldozer);
+    this.parkCrawler(this.skidSteer);
+    this.pushDustDistance = 0;
     this.groundVersion = this.terrain.positions.version;
     this.dirt.clear();
     this.loaded = 0;
@@ -230,6 +236,7 @@ export class Simulation {
     this.excavator.glass.visible = this.vehicle !== 'excavator';
     this.truck.glass.visible = this.vehicle !== 'truck';
     this.crane.glass.visible = this.vehicle !== 'crane';
+    this.skidSteer.glass.visible = this.vehicle !== 'skidSteer';
     this.machines[this.vehicle].cameraMount.add(this.camera);
     this.camera.position.set(0, 0, 0);
     this.mirrorDue = 0;
@@ -240,6 +247,7 @@ export class Simulation {
     if (!Object.hasOwn(this.machines, name) || name === this.vehicle) return;
     this.excavator.stopTracks();
     this.bulldozer.stopTracks();
+    this.skidSteer.stopTracks();
     this.forklift.speed = 0;
     this.forklift.steer = 0;
     this.truck.speed = 0;
@@ -266,7 +274,10 @@ export class Simulation {
   }
   setView(yaw, pitch) {
     this.lookYaw = clamp(yaw, -Math.PI * 0.99, Math.PI * 0.99);
-    const down = { truck: -0.11, excavator: -0.08, forklift: -0.21, crane: this.crane.viewPitch, bulldozer: -0.24 }[this.vehicle];
+    const down = {
+      truck: -0.11, excavator: -0.08, forklift: -0.21,
+      crane: this.crane.viewPitch, bulldozer: -0.24, skidSteer: -0.28,
+    }[this.vehicle];
     this.lookPitch = this.vehicle === 'crane' ? clamp(pitch, -1.55 - down, 1.55 - down) : clamp(pitch, -0.72, 0.84);
     const cabOffset =
       this.vehicle === 'excavator' ? rad(6) * clamp((1.35 - this.camera.aspect) / 0.6, 0, 1) : 0;
@@ -436,27 +447,35 @@ export class Simulation {
       },
     ]);
   }
-  unloadBucket() {
-    const e = this.excavator,
-      p = e.point(),
-      truck = this.truck;
+  canEmptyBucket(p, machine) {
+    const truck = this.truck;
     const bed = truck.insideBed(p.x, p.z, 0.035);
-    if (!bed && !this.canWorkGround(p.x, p.z)) {
+    if (!bed && !this.canWorkGround(p.x, p.z, machine)) {
       this.on.notice('Move the bucket over open ground or the truck bed.');
-      return;
+      return false;
     }
     if (truck.overBody(p.x, p.z) && !bed) {
       this.on.notice('Position the bucket over the open truck bed.');
-      return;
+      return false;
     }
     if (bed && (truck.tip > 0.08 || truck.tipping)) {
       this.on.notice('Lower the truck bed before loading.');
-      return;
+      return false;
     }
     if (bed && truck.fill >= TRUCK_CAPACITY - 0.001) {
       this.on.notice('The truck is full. Drive it to a dumping spot.');
-      return;
+      return false;
     }
+    if (bed && machine === this.skidSteer && p.y < truck.bedCenter().y) {
+      this.on.notice('Raise the lift arms above the truck bed.');
+      return false;
+    }
+    return true;
+  }
+  unloadBucket() {
+    const e = this.excavator, p = e.point(), truck = this.truck;
+    if (!this.canEmptyBucket(p, e)) return;
+    const bed = truck.insideBed(p.x, p.z, 0.035);
     const releaseY = bed
       ? truck.bedCenter().y - e.chassis.position.y + 0.48
       : Math.max(this.terrain.height(p.x, p.z) - e.chassis.position.y + 0.85, e.tipY);
@@ -466,33 +485,36 @@ export class Simulation {
       { to: { curl: 0.1, tipY: releaseY + 0.08 }, time: 0.4 },
     ]);
   }
-  transfer(p) {
-    const e = this.excavator,
-      t = this.truck,
+  transfer(p, machine = this.excavator) {
+    const t = this.truck,
       bed = t.insideBed(p.x, p.z, 0.055);
     let moved = 0;
     if (bed && t.tip < 0.08 && !t.tipping) {
-      moved = Math.min(e.load, TRUCK_CAPACITY - t.fill);
+      moved = Math.min(machine.load, TRUCK_CAPACITY - t.fill);
       if (moved < 0.00001) return;
       t.setLoad(t.fill + moved);
       this.loaded += moved;
-      this.aimedTruck = true;
+      if (machine === this.excavator) this.aimedTruck = true;
       this.dirt.spawn(p, 30, t.root.position.y + 1.45 + (t.fill / TRUCK_CAPACITY) * 0.76);
       this.on.notice('Truck bed loaded · ' + t.fill.toFixed(1) + ' m³ aboard.');
-    } else if (!t.overBody(p.x, p.z) && this.canWorkGround(p.x, p.z)) {
-      moved = this.terrain.move(p.x, p.z, e.load, e.workingYaw);
+    } else if (!t.overBody(p.x, p.z) && this.canWorkGround(p.x, p.z, machine)) {
+      moved = this.terrain.move(p.x, p.z, machine.load, machine.workingYaw);
       this.dirt.spawn(p, 30, this.terrain.height(p.x, p.z));
-      this.aimedTruck = false;
+      if (machine === this.excavator) this.aimedTruck = false;
       this.on.notice('Soil deposited on the ground.');
     }
     if (moved <= 0) return;
-    e.load = Math.max(0, e.load - moved);
-    if (e.load < 0.0001) e.load = 0;
+    machine.load = Math.max(0, machine.load - moved);
+    if (machine.load < 0.0001) machine.load = 0;
     this.on.sound('drop');
     this.on.changed();
   }
   action() {
     if (this.paused) return;
+    if (this.vehicle === 'skidSteer') {
+      this.useSkidBucket();
+      return;
+    }
     if (this.vehicle === 'bulldozer') {
       this.bulldozer.bladeRaised = !this.bulldozer.bladeRaised;
       this.on.sound('hydraulic');
@@ -530,6 +552,10 @@ export class Simulation {
       this.on.notice('Bring the truck to a stop before tipping.');
       return;
     }
+    if (!t.tipping && overlaps(this.skidSteer.bucketArea(), footprint(t.root, 1.25, 2.2, 0.98))) {
+      this.on.notice('Back the skid steer clear of the bed before tipping.');
+      return;
+    }
     t.tipping = !t.tipping;
     this.on.notice(
       t.tipping ? (t.fill ? 'Tipping the load.' : 'Raising the empty bed.') : 'Lowering the bed.'
@@ -555,18 +581,23 @@ export class Simulation {
     obstacle(excavator.bodyArea(), excavator.chassis.position.y + 3.9);
     obstacle(this.bulldozer.bodyArea(), this.bulldozer.root.position.y + 3.5);
     obstacle(this.bulldozer.bladeArea(), this.bulldozer.blade.getWorldPosition(v()).y + 1.6);
+    const loader = this.skidSteer;
+    obstacle(loader.bodyArea(), loader.root.position.y + 2.5);
+    obstacle(loader.bucketArea(), loader.root.position.y + loader.bucketBounds.max.y);
     obstacle(forklift.bodyArea(), forklift.root.position.y + 2.65);
     obstacle(forklift.forkArea(), forklift.root.position.y + forklift.height);
     for (const load of this.cargo)
       if (load !== held) obstacle(cargoFootprint(load), load.root.getWorldPosition(v()).y + load.height);
     return { height, open };
   }
-  canWorkGround(x, z) {
+  canWorkGround(x, z, machine) {
     return (
       insideYard(x, z) &&
       !containsPoint(this.excavator.bodyArea(), x, z) &&
       !containsPoint(this.bulldozer.bodyArea(), x, z) &&
       !containsPoint(this.bulldozer.bladeArea(), x, z) &&
+      !containsPoint(this.skidSteer.bodyArea(), x, z) &&
+      (machine === this.skidSteer || !containsPoint(this.skidSteer.bucketArea(), x, z)) &&
       !containsPoint(this.forklift.bodyArea(), x, z) &&
       !obstructions.some((solid) => containsPoint(solid, x, z)) &&
       !this.cargo.some((load) => containsPoint(cargoFootprint(load), x, z))
@@ -586,6 +617,9 @@ export class Simulation {
   canDrive(vehicle) {
     const fork = this.forklift,
       dozer = this.bulldozer,
+      loader = this.skidSteer,
+      loaderBody = loader.bodyArea(),
+      bucket = loader.bucketArea(),
       tractor = dozer.bodyArea(),
       blade = dozer.bladeArea(),
       truck = footprint(this.truck.root, 1.18, 3.34, -0.1),
@@ -595,15 +629,28 @@ export class Simulation {
     const vehicleTop = vehicle === fork
       ? fork.root.position.y + Math.max(2.65, fork.height + (fork.held?.height || 0))
       : vehicle === dozer ? dozer.root.position.y + 3.5
+      : vehicle === loader ? loader.root.position.y + Math.max(2.5, loader.bucketBounds.max.y)
       : vehicle === this.truck ? this.truck.root.position.y + 3.2 : this.excavator.chassis.position.y + 3.9;
     const cargo = this.cargo.filter((load) =>
       load !== this.crane.held || load.root.getWorldPosition(v()).y <= vehicleTop
     );
-    if (vehicle === dozer) {
-      const obstacles = [truck, tracks, body, tines, ...cargo.map(cargoFootprint)];
-      // The dozer can climb and cut through stockpiles that stop other vehicles.
-      return this.clearYard(tractor, false) && this.clearYard(blade, false) &&
-        !obstacles.some((solid) => overlaps(tractor, solid) || overlaps(blade, solid));
+    const hitsLoader = (area) => overlaps(area, loaderBody) || overlaps(area, bucket);
+    const loaderHitsTruck = () => {
+      if (overlaps(loaderBody, truck)) return true;
+      if (!overlaps(bucket, truck)) return false;
+      const bottom = loader.root.position.y + loader.bucketBounds.min.y;
+      return bottom < this.truck.bedCenter().y || this.truck.tipping || this.truck.tip > 0.02 ||
+        overlaps(bucket, footprint(this.truck.root, 1.23, 1.15, -2.38));
+    };
+    if (vehicle === loader || vehicle === dozer) {
+      const loading = vehicle === loader;
+      const chassis = loading ? loaderBody : tractor, tool = loading ? bucket : blade;
+      const obstacles = loading ? [tractor, blade] : [loaderBody, bucket, truck];
+      obstacles.push(tracks, body, tines, ...cargo.map(cargoFootprint));
+      // Both tools can enter a stockpile. The dozer can also climb it as it cuts.
+      return this.clearYard(chassis, loading) && this.clearYard(tool, false) &&
+        (!loading || !loaderHitsTruck()) &&
+        !obstacles.some((solid) => overlaps(chassis, solid) || overlaps(tool, solid));
     }
     const hitsDozer = (area) => overlaps(area, tractor) || overlaps(area, blade);
     if (vehicle !== fork) {
@@ -613,12 +660,14 @@ export class Simulation {
         !overlaps(moving, body) &&
         !overlaps(moving, tines) &&
         !hitsDozer(moving) &&
+        !(vehicle === this.truck ? loaderHitsTruck() : hitsLoader(moving)) &&
         this.clearYard(moving) &&
         !cargo.some((load) => overlaps(moving, cargoFootprint(load)))
       );
     }
     const blocked = (area) =>
-      overlaps(area, truck) || overlaps(area, tracks) || hitsDozer(area) || !this.clearYard(area);
+      overlaps(area, truck) || overlaps(area, tracks) || hitsDozer(area) || hitsLoader(area) ||
+      !this.clearYard(area);
     if (blocked(body) || blocked(tines)) return false;
     const carried = fork.held && cargoFootprint(fork.held);
     if (carried && blocked(carried)) return false;
@@ -635,16 +684,13 @@ export class Simulation {
     }
     return true;
   }
-  parkBulldozer() {
-    const dozer = this.bulldozer;
-    dozer.reset();
-    this.pushDustDistance = 0;
+  parkCrawler(machine) {
     const park = (x, z) => {
-      dozer.root.position.set(x, this.terrain.height(x, z), z);
-      return this.canDrive(dozer);
+      machine.root.position.set(x, this.terrain.height(x, z), z);
+      return this.canDrive(machine);
     };
-    if (park(-12, 19.4)) return;
-    // A site saved before the dozer existed may already occupy its starting spot.
+    if (park(machine.root.position.x, machine.root.position.z)) return;
+    // Older checkpoints can have other equipment parked at the new machine's starting spot.
     for (let z = 19; z >= -18; z -= 4)
       for (let x = -19; x <= 19; x += 4)
         if (park(x, z)) return;
@@ -657,6 +703,7 @@ export class Simulation {
     const solids = [
       ...obstructions, this.excavator.bodyArea(), footprint(this.truck.root, 1.18, 3.34, -0.1),
       this.forklift.bodyArea(), this.forklift.forkArea(),
+      this.skidSteer.bodyArea(), this.skidSteer.bucketArea(),
       ...this.cargo.filter((load) => load.root.parent === this.scene).map(cargoFootprint),
     ];
     const moved = dozer.push(this.terrain, distance, (x, z) =>
@@ -670,6 +717,52 @@ export class Simulation {
       p.y = ground + 0.13;
       this.dirt.spawn(p, 4, ground);
     }
+  }
+  useSkidBucket() {
+    const loader = this.skidSteer;
+    if (loader.dumping) return;
+    if (loader.load > 0) {
+      if (!this.canEmptyBucket(loader.dischargePoint(), loader)) return;
+      loader.dumping = true;
+      this.on.sound('hydraulic');
+    } else {
+      const p = loader.point(), ground = this.terrain.height(p.x, p.z);
+      if (this.truck.overBody(p.x, p.z) || !this.canWorkGround(p.x, p.z, loader)) {
+        this.on.notice('Point the bucket at open ground to scoop.');
+        return;
+      }
+      if (p.y > ground + 0.20) {
+        this.on.notice('Lower the arms until the cutting edge meets the soil.');
+        return;
+      }
+      const scooped = this.terrain.move(p.x, p.z, -loader.bucketCapacity, loader.workingYaw);
+      loader.load = Math.min(loader.bucketCapacity, scooped);
+      loader.poseBucket();
+      if (loader.load > 0) {
+        this.dirt.spawn(p, 16, ground - 0.12);
+        this.on.sound('dig');
+        this.on.notice('Bucket filled · Raise the arms to carry the soil.');
+      } else this.on.notice('Move the bucket to a fresh patch of soil.');
+    }
+    this.on.changed();
+  }
+  operateSkidSteer(dt) {
+    const loader = this.skidSteer, active = this.vehicle === 'skidSteer';
+    if (active)
+      loader.drive(dt, this.axis('KeyW', 'KeyS'), this.axis('KeyA', 'KeyD'),
+        this.terrain, (machine) => this.canDrive(machine));
+    const raise = active && !loader.dumping ? this.axis('ArrowUp', 'ArrowDown') : 0;
+    if (!raise && !loader.dumping && loader.tilt === loader.targetTilt) return;
+    if (!loader.operate(dt, raise, () => this.canDrive(loader))) {
+      if (loader.dumping) this.on.notice('Give the bucket room to tip.');
+      loader.dumping = false;
+    } else if (loader.dumping && loader.tilt === loader.targetTilt) {
+      loader.dumping = false;
+      const p = loader.point();
+      if (this.canEmptyBucket(p, loader)) this.transfer(p, loader);
+      loader.poseBucket();
+    }
+    this.renderer.shadowMap.needsUpdate = true;
   }
   manualArm(dt) {
     const e = this.excavator;
@@ -742,10 +835,13 @@ export class Simulation {
       this.footprint.position.set(x, this.terrain.height(x, z) + 0.04, z);
       return;
     }
-    this.footprint.visible = this.vehicle === 'excavator';
+    const loader = this.vehicle === 'skidSteer';
+    this.footprint.visible = this.vehicle === 'excavator' || loader;
     if (!this.footprint.visible) return;
     this.footprint.scale.setScalar(1);
-    const p = this.excavator.point();
+    const p = loader && this.skidSteer.load > 0
+      ? this.skidSteer.dischargePoint()
+      : this.machines[this.vehicle].point();
     this.footprint.position.set(
       p.x,
       this.truck.insideBed(p.x, p.z)
@@ -764,6 +860,8 @@ export class Simulation {
       this.excavator.rightSpeed ||
       this.bulldozer.leftSpeed ||
       this.bulldozer.rightSpeed ||
+      this.skidSteer.leftSpeed ||
+      this.skidSteer.rightSpeed ||
       this.bulldozer.bladeLift !== Number(this.bulldozer.bladeRaised) ||
       Math.abs(this.truck.speed) > 0.01 ||
       Math.abs(this.forklift.speed) > 0.01 ||
@@ -802,6 +900,7 @@ export class Simulation {
     const operatingForklift = this.vehicle === 'forklift';
     this.bulldozer.lift(dt);
     if (this.vehicle === 'bulldozer') this.bulldoze(dt);
+    this.operateSkidSteer(dt);
     if (operatingForklift) {
       this.forklift.adjustSpacing(dt, this.axis('KeyE', 'KeyQ'));
       this.forklift.drive(dt, this.axis('KeyW', 'KeyS'), this.axis('KeyA', 'KeyD'), (vehicle) =>

@@ -135,6 +135,11 @@ const trackControls = [
   ['Face tracks', [['C', 'KeyC', 'Face the tracks']]],
 ];
 controls.bulldozer = [trackControls[0], trackControls[1], controls.truck[2], controls.truck[3]];
+controls.skidSteer = [
+  trackControls[0], trackControls[1],
+  ['Lift arms', [['↑', 'ArrowUp', 'Raise lift arms'], ['↓', 'ArrowDown', 'Lower lift arms']]],
+  controls.truck[2],
+];
 const vehicleOrder = Object.keys(controls);
 function controlDeck(vehicle, drivingTracks) {
   const list = $('control-groups');
@@ -194,15 +199,16 @@ function compass() {
 }
 function sync() {
   if (!game) return;
-  const { excavator, truck, forklift, crane, bulldozer, vehicle } = game;
+  const { excavator, truck, forklift, crane, bulldozer, skidSteer, vehicle } = game;
   const digging = vehicle === 'excavator',
     lifting = vehicle === 'forklift',
     craning = vehicle === 'crane',
-    dozing = vehicle === 'bulldozer';
+    dozing = vehicle === 'bulldozer',
+    loading = vehicle === 'skidSteer';
   const drivingTracks = digging && game.travelMode;
   const showDepth = digging && !drivingTracks;
   const layout = drivingTracks ? 'tracks' : vehicle;
-  const instrument = digging ? 'bucket' : vehicle;
+  const instrument = digging || loading ? 'bucket' : vehicle;
   if (lastLayout !== layout) {
     lastLayout = layout;
     controlDeck(vehicle, drivingTracks);
@@ -213,6 +219,7 @@ function sync() {
       $('choose-' + name).setAttribute('aria-pressed', String(name === vehicle));
     $('load-label').textContent = {
       excavator: 'Bucket load', forklift: 'Fork height', truck: 'Bed load', crane: 'Hook height', bulldozer: 'Blade',
+      skidSteer: 'Bucket load',
     }[vehicle];
     document.querySelector('.progress-row').hidden = dozing;
     $('secondary-label').textContent = craning ? 'Trolley radius' : showDepth ? 'Dig depth' : 'Speed';
@@ -228,7 +235,7 @@ function sync() {
         ? `<span>Drag to look <b>·</b> ${touchInput ? 'Tap' : 'Click'} to aim</span>`
         : '<span>Drag to look around</span>');
   }
-  const loaded = excavator.load > 0.001,
+  const loaded = loading ? skidSteer.load > 0 : excavator.load > 0.001,
     aim = game.aimedTruck;
   const job = game.loaded < 1.999 ? 0 : game.hauled < 1.999 ? 1 : 2;
   let title = ['First haul', 'Deliver the load', 'Free excavation'][job];
@@ -242,6 +249,8 @@ function sync() {
     Math.round((job === 0 ? game.loaded : job === 1 ? game.hauled : 2) * 50)
   );
   let progressText = progress + '%';
+  if (loading && job === 0)
+    description = 'Scoop with the arms low. Raise the bucket over the truck bed to load 2.0 m³.';
   if (dozing) {
     title = 'Push a windrow';
     description = 'Drive forward with the blade down to push soil into a ridge. Raise it to travel.';
@@ -263,8 +272,8 @@ function sync() {
     progressText = `${count} / ${total}`;
   }
   let fraction, load, unit;
-  if (digging) {
-    fraction = excavator.load / BUCKET_CAPACITY;
+  if (digging || loading) {
+    fraction = loading ? skidSteer.load / skidSteer.bucketCapacity : excavator.load / BUCKET_CAPACITY;
     load = Math.round(fraction * 100);
     unit = '%';
   } else if (vehicle === 'truck') {
@@ -281,7 +290,7 @@ function sync() {
     load = height.toFixed(1);
     unit = 'm';
   }
-  const p = excavator.point();
+  const p = loading ? skidSteer.dischargePoint() : excavator.point();
   const secondary = craning ? crane.radius.toFixed(1) : showDepth
     ? game.terrain.depth(p.x, p.z).toFixed(1)
     : String(Math.round(Math.abs(game.machines[vehicle].speed) * 3.6));
@@ -298,14 +307,18 @@ function sync() {
         : 'Pick up pallet';
   } else if (craning) action = crane.held ? 'Unhook pallet' : 'Hook pallet';
   else if (dozing) action = bulldozer.bladeRaised ? 'Lower blade' : 'Raise blade';
-  else if (!digging) action = truck.tipping ? 'Lower bed' : 'Tip bed';
-  else if (game.anim) {
+  else if (vehicle === 'truck') action = truck.tipping ? 'Lower bed' : 'Tip bed';
+  else if (loading && skidSteer.dumping) {
+    action = 'Emptying…';
+    disabled = true;
+  } else if (digging && game.anim) {
     action = { aim: 'Aiming…', scoop: 'Scooping…', dump: 'Emptying…' }[game.anim.name];
     disabled = true;
-  } else
-    action = loaded ? (truck.insideBed(p.x, p.z, 0.05) ? 'Load truck' : 'Dump soil') : 'Scoop soil';
+  } else if (!loaded) action = 'Scoop soil';
+  else action = truck.insideBed(p.x, p.z, loading ? 0.035 : 0.05) ? 'Load truck' : 'Dump soil';
   const ticks = Math.round(fraction * 10);
   const spacing = lifting ? Math.round(forklift.spacing * 100) : null;
+  const armLift = loading ? Math.round(skidSteer.lift * 100) : null;
   const trackHeading = drivingTracks
     ? ((Math.round((-excavator.chassis.rotation.y * 180) / Math.PI) % 360) + 360) % 360
     : null;
@@ -315,6 +328,7 @@ function sync() {
     secondary,
     ticks,
     spacing,
+    armLift,
     trackHeading,
     title,
     description,
@@ -335,6 +349,7 @@ function sync() {
     $('secondary-value').innerHTML = secondary + `<span>${showDepth || craning ? 'm' : 'km/h'}</span>`;
     if (drivingTracks)
       $('secondary-note').textContent = `TRACKS ${String(trackHeading).padStart(3, '0')}°`;
+    if (loading) $('secondary-note').textContent = `LIFT ARMS ${armLift}%`;
     if (lifting) $('fork-spacing').textContent = `SPACING ${spacing} cm`;
     [...$('load-ticks').children].forEach((el, i) => el.classList.toggle('on', i < ticks));
     $('action-label').textContent = action;
@@ -353,7 +368,9 @@ function clearHeld() {
   game?.clearInput();
   document.querySelectorAll('.held').forEach((b) => b.classList.remove('held'));
 }
-const guide = `<p>Click the ground or the truck to position the bucket. Drag the view to look around the cab.</p><h3>Excavator</h3><p>Choose Dig or Drive, or press T to switch. In Drive, the tracks keep their heading when you swing the cab. Press C to face forward along them.</p><dl><div><dt>Drive forward / reverse</dt><dd>W / S</dd></div><div><dt>Turn tracks left / right</dt><dd>A / D</dd></div><div><dt>Swing cab while driving</dt><dd>Q / E</dd></div></dl><h3>Dig controls</h3><dl><div><dt>Swing left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower boom</dt><dd>W / S</dd></div><div><dt>Extend / retract stick</dt><dd>↑ / ↓</dd></div><div><dt>Curl / open bucket</dt><dd>Q / E</dd></div><div><dt>Scoop or dump soil</dt><dd>Space</dd></div></dl><h3>Dump truck</h3><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Tip / lower bed when stopped</dt><dd>Space</dd></div></dl><h3>Forklift</h3><p>Approach from any of the four sides. Match the fork spacing to the openings and drive straight in with the forks low. The spacing gauge measures between the centers of the forks. Back clear of the pallet to use the full range. Lift it, carry it to the striped bay, then lower it onto the ground.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower forks</dt><dd>↑ / ↓</dd></div><div><dt>Narrow / spread forks</dt><dd>Q / E</dd></div><div><dt>Pick up / set down when stopped</dt><dd>Space</dd></div></dl><h3>Tower crane</h3><p>The hook starts over the bagged cement. Attach the pallet, lift it clear, then swing it over the striped bay. Lower it to the ground and unhook it to count the delivery.</p><dl><div><dt>Slew left / right</dt><dd>A / D</dd></div><div><dt>Trolley out / in</dt><dd>W / S</dd></div><div><dt>Raise / lower hook</dt><dd>↑ / ↓</dd></div><div><dt>Hook / unhook pallet</dt><dd>Space</dd></div></dl><h3>Bulldozer</h3><p>Start with the blade down and drive into the dirt pile ahead. The blade cuts a path and leaves a ridge of loose soil. Raise the blade or reverse to leave the ridge in place.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower blade</dt><dd>Space</dd></div></dl><h3>All vehicles</h3><dl><div><dt>Switch cab</dt><dd>V</dd></div><div><dt>Toggle fullscreen</dt><dd>F</dd></div><div><dt>Center view</dt><dd>C</dd></div><div><dt>Pause</dt><dd>P / Esc</dd></div></dl>`;
+const guide = `<p>Click the ground or the truck to position the bucket. Drag the view to look around the cab.</p><h3>Excavator</h3><p>Choose Dig or Drive, or press T to switch. In Drive, the tracks keep their heading when you swing the cab. Press C to face forward along them.</p><dl><div><dt>Drive forward / reverse</dt><dd>W / S</dd></div><div><dt>Turn tracks left / right</dt><dd>A / D</dd></div><div><dt>Swing cab while driving</dt><dd>Q / E</dd></div></dl><h3>Dig controls</h3><dl><div><dt>Swing left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower boom</dt><dd>W / S</dd></div><div><dt>Extend / retract stick</dt><dd>↑ / ↓</dd></div><div><dt>Curl / open bucket</dt><dd>Q / E</dd></div><div><dt>Scoop or dump soil</dt><dd>Space</dd></div></dl><h3>Dump truck</h3><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Tip / lower bed when stopped</dt><dd>Space</dd></div></dl><h3>Forklift</h3><p>Approach from any of the four sides. Match the fork spacing to the openings and drive straight in with the forks low. The spacing gauge measures between the centers of the forks. Back clear of the pallet to use the full range. Lift it, carry it to the striped bay, then lower it onto the ground.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower forks</dt><dd>↑ / ↓</dd></div><div><dt>Narrow / spread forks</dt><dd>Q / E</dd></div><div><dt>Pick up / set down when stopped</dt><dd>Space</dd></div></dl><h3>Tower crane</h3><p>The hook starts over the bagged cement. Attach the pallet, lift it clear, then swing it over the striped bay. Lower it to the ground and unhook it to count the delivery.</p><dl><div><dt>Slew left / right</dt><dd>A / D</dd></div><div><dt>Trolley out / in</dt><dd>W / S</dd></div><div><dt>Raise / lower hook</dt><dd>↑ / ↓</dd></div><div><dt>Hook / unhook pallet</dt><dd>Space</dd></div></dl><h3>Bulldozer</h3><p>Start with the blade down and drive into the dirt pile ahead. The blade cuts a path and leaves a ridge of loose soil. Raise the blade or reverse to leave the ridge in place.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower blade</dt><dd>Space</dd></div></dl>
+<h3>Tracked skid steer</h3><p>Lower the lift arms until the cutting edge meets the soil, then scoop. The bucket curls back to carry up to 0.4 m³. Drive to open ground to dump, or raise the arms fully and approach the side of the truck. Tip when the ground marker is inside the bed.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower lift arms</dt><dd>↑ / ↓</dd></div><div><dt>Scoop / dump soil</dt><dd>Space</dd></div></dl>
+<h3>All vehicles</h3><dl><div><dt>Switch cab</dt><dd>V</dd></div><div><dt>Toggle fullscreen</dt><dd>F</dd></div><div><dt>Center view</dt><dd>C</dd></div><div><dt>Pause</dt><dd>P / Esc</dd></div></dl>`;
 function savedTime(time) {
   return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
