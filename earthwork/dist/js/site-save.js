@@ -61,7 +61,7 @@ function captureProgress(game) {
     },
     crane: { ...pick(crane, craneAxes), held: game.cargo.indexOf(crane.held) },
     bulldozer: trackedVehicle(bulldozer, [...bulldozerNumbers, 'bladeRaised']),
-    skidSteer: trackedVehicle(skidSteer, [...skidSteerNumbers, 'dumping']),
+    skidSteer: trackedVehicle(skidSteer, [...skidSteerNumbers, 'dumping', 'targetTilt']),
     // A carried pallet's pose is local to its fork carriage or crane hook.
     cargo: game.cargo.map(({ root }) => ({
       position: root.position.toArray(),
@@ -163,6 +163,8 @@ function validateSite(game, state) {
   else {
     check(validTrackedVehicle(skidSteer, skidSteerNumbers));
     check(skidSteer.lift >= 0 && skidSteer.lift <= 1 && Math.abs(skidSteer.tilt) <= Math.PI / 2);
+    if (Object.hasOwn(skidSteer, 'targetTilt'))
+      check(finite(skidSteer.targetTilt) && Math.abs(skidSteer.targetTilt) <= Math.PI / 2);
     check(skidSteer.load >= 0 && skidSteer.load <= game.skidSteer.bucketCapacity);
     check(typeof skidSteer.dumping === 'boolean' && (!skidSteer.dumping || skidSteer.load > 0));
   }
@@ -270,6 +272,10 @@ export function restoreSite(game, state) {
   if (state.version < 4) game.parkCrawler(skidSteer);
   else {
     restoreTracks(skidSteer, state.skidSteer, [...skidSteerNumbers, 'dumping']);
+    // Earlier checkpoints only used the automatic carry and dump positions.
+    skidSteer.targetTilt = skidSteer.dumping
+      ? skidSteer.assistedTilt
+      : state.skidSteer.targetTilt ?? skidSteer.assistedTilt;
     skidSteer.poseBucket();
   }
 

@@ -820,6 +820,7 @@ dialog dd {
     border: 0;
     padding-left: 0;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 12px;
   }
   .objective,
@@ -1099,7 +1100,8 @@ dialog dd {
 @media (min-width: 901px) {
   .control-groups {
     display: grid;
-    grid-template-columns: repeat(4, minmax(55px, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(55px, 1fr);
     max-width: 770px;
     gap: 15px;
   }

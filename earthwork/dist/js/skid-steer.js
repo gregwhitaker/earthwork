@@ -9,6 +9,10 @@ import {
 
 const bucketWidth = 1.88;
 const hingeAxis = v(1, 0, 0);
+const armTravel = 1.24;
+const linkTravel = -1.18;
+const dumpAngle = -0.88;
+const curlAngle = 0.56;
 const paint = material('#f2ae45', 0.54, 0.20);
 const pressedSteel = material('#d3983e', 0.60, 0.22);
 const cabSteel = material('#2a292b', 0.54, 0.33);
@@ -233,6 +237,7 @@ export class SkidSteer extends Crawler {
     super(scene, 3.6, 1.13, (chassis) => compactTracks(chassis, paint));
     this.root = this.chassis;
     this.root.name = 'Tracked skid steer';
+    this.bucketWidth = bucketWidth;
     this.bucketCapacity = 0.4;
     this.glass = loaderBody(this.root);
     this.cameraMount = group(this.root, 0, 1.84, -0.08);
@@ -269,19 +274,34 @@ export class SkidSteer extends Crawler {
     this.resetTracks();
     this.root.position.set(6.7, 0, -6.6);
     this.root.rotation.set(0, 0, 0);
-    this.lift = this.tilt = this.load = 0;
+    this.lift = this.tilt = this.targetTilt = this.load = 0;
     this.dumping = false;
     this.poseBucket();
   }
   get workingYaw() {
     return this.root.rotation.y;
   }
-  get dumpTilt() {
-    // With the arms low, roll out only as far as the cutting edge can clear the ground.
-    return Math.max(-0.73, -2.7 * this.lift);
+  get bucketRoom() {
+    const room = this.bucketCapacity - this.load;
+    return room > 1e-6 ? room : 0;
   }
-  get targetTilt() {
-    return this.dumping ? this.dumpTilt : this.load > 0 ? 0.40 : 0;
+  setLoad(volume) {
+    this.load = clamp(volume, 0, this.bucketCapacity);
+    this.soil.visible = this.load > 0;
+    this.soil.scale.set(0.88, 0.40 * this.load / this.bucketCapacity, 0.38);
+  }
+  get fullyTipped() {
+    return this.tilt === dumpAngle;
+  }
+  get assistedTilt() {
+    return this.dumping ? dumpAngle : this.load > 0 ? 0.40 : 0;
+  }
+  linkageLift(tilt) {
+    // At ground level the bucket rolls on its cutting edge and lifts the attachment pins.
+    const lip = this.lip.position;
+    const drop = lip.y * (1 - Math.cos(tilt)) + lip.z * Math.sin(tilt);
+    const pinRise = -this.arms.position.z * linkTravel - this.bucket.position.z * armTravel;
+    return Math.max(this.lift, drop / pinRise);
   }
   bodyArea() {
     return footprint(this.root, 0.92, 1.44);
@@ -294,16 +314,19 @@ export class SkidSteer extends Crawler {
     return this.lip.getWorldPosition(v());
   }
   dischargePoint() {
-    const lip = this.lip.position.clone().applyAxisAngle(hingeAxis, this.dumpTilt - this.tilt);
-    return this.bucket.localToWorld(lip);
+    const lift = this.linkageLift(dumpAngle);
+    const lip = this.lip.position.clone().applyAxisAngle(hingeAxis, dumpAngle);
+    lip.add(this.bucket.position.clone().applyAxisAngle(hingeAxis, lift * armTravel));
+    lip.add(this.arms.position.clone().applyAxisAngle(hingeAxis, lift * linkTravel));
+    return this.root.localToWorld(lip.add(this.link.position));
   }
   poseBucket() {
-    const armAngle = this.lift * 1.24;
-    this.link.rotation.x = -this.lift * 1.18;
+    const lift = this.linkageLift(this.tilt);
+    const armAngle = lift * armTravel;
+    this.link.rotation.x = lift * linkTravel;
     this.arms.rotation.x = armAngle - this.link.rotation.x;
     this.bucket.rotation.x = this.tilt - armAngle;
-    this.soil.visible = this.load > 0;
-    this.soil.scale.set(0.88, 0.40 * this.load / this.bucketCapacity, 0.38);
+    this.setLoad(this.load);
     this.bucket.updateWorldMatrix(true, false);
     const local = new T.Matrix4().multiplyMatrices(this.link.matrix, this.arms.matrix);
     local.multiply(this.bucket.matrix);
@@ -313,16 +336,21 @@ export class SkidSteer extends Crawler {
       this.bucketBounds.expandByPoint(point.set(0, height, -forward).applyMatrix4(local));
     this.cylinders.forEach((pose) => pose());
   }
-  operate(dt, raise, allowed) {
+  operate(dt, raise, curl, allowed) {
     const oldLift = this.lift, oldTilt = this.tilt;
+    const travel = dt * 1.55;
+    if (curl) {
+      this.dumping = false;
+      this.targetTilt = clamp(this.tilt + curl * travel, dumpAngle, curlAngle);
+    }
     this.lift = clamp(this.lift + raise * dt * 0.48, 0, 1);
     const remaining = this.targetTilt - this.tilt;
-    this.tilt += Math.sign(remaining) * Math.min(Math.abs(remaining), dt * 1.55);
+    this.tilt = Math.abs(remaining) <= travel ? this.targetTilt : this.tilt + Math.sign(remaining) * travel;
     if (oldLift === this.lift && oldTilt === this.tilt) return true;
     this.poseBucket();
     if (allowed()) return true;
     this.lift = oldLift;
-    this.tilt = oldTilt;
+    this.tilt = this.targetTilt = oldTilt;
     this.poseBucket();
     return false;
   }

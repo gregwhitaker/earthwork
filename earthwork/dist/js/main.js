@@ -138,6 +138,7 @@ controls.bulldozer = [trackControls[0], trackControls[1], controls.truck[2], con
 controls.skidSteer = [
   trackControls[0], trackControls[1],
   ['Lift arms', [['↑', 'ArrowUp', 'Raise lift arms'], ['↓', 'ArrowDown', 'Lower lift arms']]],
+  ['Curl / tip bucket', [['←', 'ArrowLeft', 'Curl bucket back'], ['→', 'ArrowRight', 'Tip bucket forward']]],
   controls.truck[2],
 ];
 const vehicleOrder = Object.keys(controls);
@@ -250,7 +251,7 @@ function sync() {
   );
   let progressText = progress + '%';
   if (loading && job === 0)
-    description = 'Scoop with the arms low. Raise the bucket over the truck bed to load 2.0 m³.';
+    description = 'Drive into a pile with the bucket low and level. Raise it over the truck bed and tip to load 2.0 m³.';
   if (dozing) {
     title = 'Push a windrow';
     description = 'Drive forward with the blade down to push soil into a ridge. Raise it to travel.';
@@ -369,7 +370,7 @@ function clearHeld() {
   document.querySelectorAll('.held').forEach((b) => b.classList.remove('held'));
 }
 const guide = `<p>Click the ground or the truck to position the bucket. Drag the view to look around the cab.</p><h3>Excavator</h3><p>Choose Dig or Drive, or press T to switch. In Drive, the tracks keep their heading when you swing the cab. Press C to face forward along them.</p><dl><div><dt>Drive forward / reverse</dt><dd>W / S</dd></div><div><dt>Turn tracks left / right</dt><dd>A / D</dd></div><div><dt>Swing cab while driving</dt><dd>Q / E</dd></div></dl><h3>Dig controls</h3><dl><div><dt>Swing left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower boom</dt><dd>W / S</dd></div><div><dt>Extend / retract stick</dt><dd>↑ / ↓</dd></div><div><dt>Curl / open bucket</dt><dd>Q / E</dd></div><div><dt>Scoop or dump soil</dt><dd>Space</dd></div></dl><h3>Dump truck</h3><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Tip / lower bed when stopped</dt><dd>Space</dd></div></dl><h3>Forklift</h3><p>Approach from any of the four sides. Match the fork spacing to the openings and drive straight in with the forks low. The spacing gauge measures between the centers of the forks. Back clear of the pallet to use the full range. Lift it, carry it to the striped bay, then lower it onto the ground.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Steer left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower forks</dt><dd>↑ / ↓</dd></div><div><dt>Narrow / spread forks</dt><dd>Q / E</dd></div><div><dt>Pick up / set down when stopped</dt><dd>Space</dd></div></dl><h3>Tower crane</h3><p>The hook starts over the bagged cement. Attach the pallet, lift it clear, then swing it over the striped bay. Lower it to the ground and unhook it to count the delivery.</p><dl><div><dt>Slew left / right</dt><dd>A / D</dd></div><div><dt>Trolley out / in</dt><dd>W / S</dd></div><div><dt>Raise / lower hook</dt><dd>↑ / ↓</dd></div><div><dt>Hook / unhook pallet</dt><dd>Space</dd></div></dl><h3>Bulldozer</h3><p>Start with the blade down and drive into the dirt pile ahead. The blade cuts a path and leaves a ridge of loose soil. Raise the blade or reverse to leave the ridge in place.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower blade</dt><dd>Space</dd></div></dl>
-<h3>Tracked skid steer</h3><p>Lower the lift arms until the cutting edge meets the soil, then scoop. The bucket curls back to carry up to 0.4 m³. Drive to open ground to dump, or raise the arms fully and approach the side of the truck. Tip when the ground marker is inside the bed.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower lift arms</dt><dd>↑ / ↓</dd></div><div><dt>Scoop / dump soil</dt><dd>Space</dd></div></dl>
+<h3>Tracked skid steer</h3><p>Lower the bucket, level its cutting edge, and drive forward into a pile. The bucket fills as it cuts into the soil. Hold ← to curl it back for travel, then hold → to tip the load onto open ground. To load the truck, raise the arms and tip when the marker is inside the bed.</p><dl><div><dt>Drive / reverse</dt><dd>W / S</dd></div><div><dt>Pivot tracks left / right</dt><dd>A / D</dd></div><div><dt>Raise / lower lift arms</dt><dd>↑ / ↓</dd></div><div><dt>Curl / tip bucket</dt><dd>← / →</dd></div><div><dt>Automatic scoop / dump</dt><dd>Space</dd></div></dl>
 <h3>All vehicles</h3><dl><div><dt>Switch cab</dt><dd>V</dd></div><div><dt>Toggle fullscreen</dt><dd>F</dd></div><div><dt>Center view</dt><dd>C</dd></div><div><dt>Pause</dt><dd>P / Esc</dd></div></dl>`;
 function savedTime(time) {
   return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -681,7 +682,10 @@ dialog.addEventListener('click', (e) => {
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
     closePanel();
 });
-const movement = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown']);
+const bucketArrow = (code) => code === 'ArrowLeft' || code === 'ArrowRight';
+const movement = new Set([
+  'KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+]);
 function press(code, source = code) {
   if (!wasReady || game.paused) return;
   if (code === 'KeyC') {
@@ -703,7 +707,7 @@ function press(code, source = code) {
     (game.truck.tipping || game.truck.tip > 0.02)
   )
     notice('Lower the bed to drive.');
-  heldInputs.set(source, { code, startedAt: performance.now() });
+  heldInputs.set(source, { code, startedAt: performance.now(), simTime: game.time });
   game.keys.add(code);
   document.querySelector(`[data-key="${code}"]`)?.classList.add('held');
 }
@@ -711,13 +715,14 @@ function release(source, allowTapStep = false) {
   const input = heldInputs.get(source);
   if (!input) return;
   heldInputs.delete(source);
-  const { code, startedAt } = input;
+  const { code, startedAt, simTime } = input;
   for (const other of heldInputs.values()) {
     if (other.code === code) return;
   }
   // A quick tap can land entirely between simulation frames.
-  if (allowTapStep && performance.now() - startedAt < 80 && !game.anim && !game.paused)
-    game.tick(0.065);
+  const tapStep = bucketArrow(code) ? simTime === game.time
+    : allowTapStep && performance.now() - startedAt < 80 && !game.anim;
+  if (tapStep && !game.paused) game.tick(0.065);
   game.keys.delete(code);
   document.querySelector(`[data-key="${code}"]`)?.classList.remove('held');
 }
@@ -739,6 +744,7 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (bucketArrow(code) && game.vehicle !== 'skidSteer') return;
   if (
     code === 'Space' &&
     e.target instanceof HTMLButtonElement &&

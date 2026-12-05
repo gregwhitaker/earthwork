@@ -15,6 +15,11 @@ function noise(x, z) {
   w = w * w * (3 - 2 * w);
   return mix(mix(hash(a, b), hash(a + 1, b), u), mix(hash(a, b + 1), hash(a + 1, b + 1), u), w);
 }
+// Fraction of the remaining soil in a grid cell crossed by a forward-moving edge.
+function sweptFraction(ahead, distance, contact) {
+  const previous = clamp(ahead + distance + contact, 0, 2 * contact);
+  return previous > 0 ? 1 - clamp(ahead + contact, 0, previous) / previous : 0;
+}
 const mounds = [
   [-11, -11, 3.9, 3.0, 2.05],
   [-13.4, -10.7, 2.7, 2.1, 1.18],
@@ -146,25 +151,62 @@ export class Terrain {
   depth(x, z) {
     return Math.max(0, this.height(x, z, true) - this.height(x, z));
   }
-  pushBlade(edge, yaw, halfWidth, distance, canWork) {
-    if (distance <= 0) return 0;
-    const sin = Math.sin(yaw),
-      cos = Math.cos(yaw);
-    const contact = this.step * 0.8,
-      reach = 2.7,
-      spillWidth = 1.35;
-    const spread = halfWidth + spillWidth,
-      back = -Math.max(0.9, distance + contact);
-    const middle = (reach + back) / 2,
-      halfLength = (reach - back) / 2;
+  toolPatch(edge, yaw, halfWidth, back, front) {
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    const middle = (front + back) / 2, halfLength = (front - back) / 2;
     const x = edge.x - sin * middle,
       z = edge.z - cos * middle;
-    const rx = Math.abs(cos) * spread + Math.abs(sin) * halfLength;
-    const rz = Math.abs(sin) * spread + Math.abs(cos) * halfLength;
+    const rx = Math.abs(cos) * halfWidth + Math.abs(sin) * halfLength;
+    const rz = Math.abs(sin) * halfWidth + Math.abs(cos) * halfLength;
     const ix0 = Math.max(1, Math.floor((x - rx + this.half) / this.step));
     const ix1 = Math.min(this.n - 1, Math.ceil((x + rx + this.half) / this.step));
     const iz0 = Math.max(1, Math.floor((z - rz + this.half) / this.step));
     const iz1 = Math.min(this.n - 1, Math.ceil((z + rz + this.half) / this.step));
+    return { sin, cos, x, z, rx, rz, ix0, ix1, iz0, iz1 };
+  }
+  scoopBucket(edge, yaw, halfWidth, distance, room, canWork) {
+    if (distance <= 0 || room <= 0) return 0;
+    const contact = this.step * 0.8;
+    const patch = this.toolPatch(edge, yaw, halfWidth, -distance - contact, contact);
+    const { sin, cos, ix0, ix1, iz0, iz1 } = patch;
+    // Small grade variations pass under a level bucket. A bank above the lip enters it.
+    const floor = Math.max(-2.65, edge.y + 0.04);
+    const cellArea = this.step ** 2;
+    const cuts = new Map();
+    let volume = 0;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const i = iz * this.stride + ix, height = this.positions.getY(i);
+        if (height <= floor) continue;
+        const x = this.positions.getX(i), z = this.positions.getZ(i);
+        const dx = x - edge.x, dz = z - edge.z;
+        const across = Math.abs(dx * cos - dz * sin), ahead = -dx * sin - dz * cos;
+        const coverage = clamp((halfWidth - across) / this.step, 0, 1);
+        const depth = (height - floor) * coverage * sweptFraction(ahead, distance, contact);
+        if (depth <= 0 || !canWork(x, z)) continue;
+        cuts.set(i, depth);
+        volume += depth * cellArea;
+      }
+    }
+    if (!volume) return 0;
+    const scooped = Math.min(volume, room);
+    const fraction = scooped / volume;
+    for (const [i, depth] of cuts) {
+      const cut = depth * fraction;
+      this.positions.setY(i, this.positions.getY(i) - cut);
+      this.disturbed[i] = Math.min(1, this.disturbed[i] + cut * 8);
+    }
+    this.refreshToolPatch(patch, cuts);
+    return scooped;
+  }
+  pushBlade(edge, yaw, halfWidth, distance, canWork) {
+    if (distance <= 0) return 0;
+    const contact = this.step * 0.8,
+      reach = 2.7,
+      spillWidth = 1.35;
+    const spread = halfWidth + spillWidth, back = -Math.max(0.9, distance + contact);
+    const patch = this.toolPatch(edge, yaw, spread, back, reach);
+    const { sin, cos, ix0, ix1, iz0, iz1 } = patch;
     const cut = [],
       pile = [],
       spill = [];
@@ -192,12 +234,8 @@ export class Terrain {
           spill.push([i, capacity]);
           sideRoom += capacity;
         } else if (ahead <= contact) {
-          const previous = clamp(ahead + distance + contact, 0, 2 * contact);
-          if (!previous) continue;
-          const remaining = clamp(ahead + contact, 0, previous);
           const coverage = clamp((halfWidth - across) / this.step, 0, 1);
-          // Cut the fraction of this cell crossed since the previous blade position.
-          const bite = (height - Math.max(-2.65, edge.y)) * coverage * (1 - remaining / previous);
+          const bite = (height - Math.max(-2.65, edge.y)) * coverage * sweptFraction(ahead, distance, contact);
           if (bite <= 0) continue;
           cut.push([i, bite]);
           available += bite;
@@ -255,17 +293,17 @@ export class Terrain {
         if (iz < iz1) settle(i, i + this.stride);
       }
     }
+    this.refreshToolPatch(patch, changed);
+    return transfer * this.step ** 2;
+  }
+  refreshToolPatch({ x, z, rx, rz, ix0, ix1, iz0, iz1 }, changed) {
     this.treadMarks.paint(x, z, 0, rx + this.step / 2, rz + this.step / 2, (dx, dz, old) => {
       if (!old) return 0;
       const ix = Math.round((x + dx + this.half) / this.step);
       const iz = Math.round((z + dz + this.half) / this.step);
       return changed.has(iz * this.stride + ix) ? 0 : old;
     });
-    this.refreshPatch(ix0, ix1, iz0, iz1);
-    return transfer * this.step ** 2;
-  }
-  refreshPatch(ix0, ix1, iz0, iz1) {
-    // A moving blade edits a few rows of the yard every frame.
+    // Update the edited rows and their neighboring vertex normals.
     const normal = this.geometry.attributes.normal,
       bounds = this.geometry.boundingBox;
     const at = (i) => this.positions.getY(i);

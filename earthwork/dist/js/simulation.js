@@ -206,7 +206,7 @@ export class Simulation {
   }
   reset() {
     this.renderer.shadowMap.needsUpdate = true;
-    this.keys.clear();
+    this.clearInput();
     this.anim = null;
     this.terrain.reset();
     this.excavator.reset(this.terrain.height(0, 0));
@@ -252,7 +252,7 @@ export class Simulation {
     this.forklift.steer = 0;
     this.truck.speed = 0;
     this.truck.steer = 0;
-    this.keys.clear();
+    this.clearInput();
     this.vehicle = name;
     this.mountCamera();
     this.on.changed();
@@ -298,6 +298,7 @@ export class Simulation {
   }
   clearInput() {
     this.keys.clear();
+    this.skidTipHeld = false;
   }
   axis(positive, negative) {
     return Number(this.keys.has(positive)) - Number(this.keys.has(negative));
@@ -491,7 +492,7 @@ export class Simulation {
     let moved = 0;
     if (bed && t.tip < 0.08 && !t.tipping) {
       moved = Math.min(machine.load, TRUCK_CAPACITY - t.fill);
-      if (moved < 0.00001) return;
+      if (moved <= 0) return;
       t.setLoad(t.fill + moved);
       this.loaded += moved;
       if (machine === this.excavator) this.aimedTruck = true;
@@ -721,45 +722,83 @@ export class Simulation {
   useSkidBucket() {
     const loader = this.skidSteer;
     if (loader.dumping) return;
-    if (loader.load > 0) {
-      if (!this.canEmptyBucket(loader.dischargePoint(), loader)) return;
-      loader.dumping = true;
-      this.on.sound('hydraulic');
-    } else {
-      const p = loader.point(), ground = this.terrain.height(p.x, p.z);
-      if (this.truck.overBody(p.x, p.z) || !this.canWorkGround(p.x, p.z, loader)) {
-        this.on.notice('Point the bucket at open ground to scoop.');
-        return;
-      }
-      if (p.y > ground + 0.20) {
-        this.on.notice('Lower the arms until the cutting edge meets the soil.');
-        return;
-      }
-      const scooped = this.terrain.move(p.x, p.z, -loader.bucketCapacity, loader.workingYaw);
-      loader.load = Math.min(loader.bucketCapacity, scooped);
-      loader.poseBucket();
-      if (loader.load > 0) {
-        this.dirt.spawn(p, 16, ground - 0.12);
-        this.on.sound('dig');
-        this.on.notice('Bucket filled · Raise the arms to carry the soil.');
-      } else this.on.notice('Move the bucket to a fresh patch of soil.');
+    if (!loader.load) {
+      this.scoopSkidBucket(true);
+      return;
     }
+    if (!this.canEmptyBucket(loader.dischargePoint(), loader)) return;
+    loader.dumping = true;
+    loader.targetTilt = loader.assistedTilt;
+    this.on.sound('hydraulic');
     this.on.changed();
+  }
+  canScoopSkidSoil(x, z) {
+    return !this.truck.overBody(x, z) && this.canWorkGround(x, z, this.skidSteer);
+  }
+  scoopSkidBucket(assisted) {
+    const loader = this.skidSteer;
+    const p = loader.point(), ground = this.terrain.height(p.x, p.z);
+    if (!this.canScoopSkidSoil(p.x, p.z)) {
+      if (assisted) this.on.notice('Point the bucket at open ground to scoop.');
+      return;
+    }
+    if (p.y > ground + 0.20) {
+      if (assisted) this.on.notice('Lower the arms until the cutting edge meets the soil.');
+      return;
+    }
+    const scooped = this.terrain.move(p.x, p.z, -loader.bucketRoom, loader.workingYaw);
+    if (!scooped) {
+      if (assisted) this.on.notice('Move the bucket to a fresh patch of soil.');
+      return;
+    }
+    loader.setLoad(loader.load + scooped);
+    if (assisted) loader.targetTilt = loader.assistedTilt;
+    this.dirt.spawn(p, 16, ground - 0.12);
+    this.on.sound('dig');
+    this.on.notice('Bucket filled · Raise the arms to carry the soil.');
+    this.on.changed();
+  }
+  driveSkidSteer(dt, curl) {
+    const loader = this.skidSteer;
+    const distance = loader.drive(dt, this.axis('KeyW', 'KeyS'), this.axis('KeyA', 'KeyD'),
+      this.terrain, (machine) => this.canDrive(machine));
+    const room = loader.bucketRoom;
+    const nearLevel = Math.abs(loader.tilt) <= Math.PI / 6;
+    if (distance <= 0 || !room || !nearLevel || loader.dumping || curl < 0) return;
+
+    const edge = loader.point();
+    const scooped = this.terrain.scoopBucket(edge, loader.workingYaw, loader.bucketWidth / 2,
+      distance, room, (x, z) => this.canScoopSkidSoil(x, z));
+    if (!scooped) return;
+    if (!loader.load) {
+      const ground = this.terrain.height(edge.x, edge.z);
+      edge.y = Math.max(edge.y, ground + 0.03);
+      this.dirt.spawn(edge, 12, ground);
+      this.on.sound('dig');
+    }
+    loader.setLoad(loader.load + scooped);
+    if (!loader.bucketRoom) this.on.notice('Bucket full · Curl back to carry the soil.');
   }
   operateSkidSteer(dt) {
     const loader = this.skidSteer, active = this.vehicle === 'skidSteer';
-    if (active)
-      loader.drive(dt, this.axis('KeyW', 'KeyS'), this.axis('KeyA', 'KeyD'),
-        this.terrain, (machine) => this.canDrive(machine));
-    const raise = active && !loader.dumping ? this.axis('ArrowUp', 'ArrowDown') : 0;
-    if (!raise && !loader.dumping && loader.tilt === loader.targetTilt) return;
-    if (!loader.operate(dt, raise, () => this.canDrive(loader))) {
+    const raise = active ? this.axis('ArrowUp', 'ArrowDown') : 0;
+    const curl = active ? this.axis('ArrowLeft', 'ArrowRight') : 0;
+    if (active) this.driveSkidSteer(dt, curl);
+    const startTip = curl < 0 && !this.skidTipHeld;
+    this.skidTipHeld = curl < 0;
+    if (!raise && !curl && !loader.dumping && loader.tilt === loader.targetTilt) return;
+    const wasTipped = loader.fullyTipped, previousTilt = loader.tilt;
+    if (!loader.operate(dt, raise, curl, () => this.canDrive(loader))) {
       if (loader.dumping) this.on.notice('Give the bucket room to tip.');
       loader.dumping = false;
-    } else if (loader.dumping && loader.tilt === loader.targetTilt) {
-      loader.dumping = false;
+    } else if (curl > 0 && loader.bucketRoom && loader.tilt > previousTilt) {
+      this.scoopSkidBucket(false);
+    } else if (loader.fullyTipped && loader.load && (loader.dumping || !wasTipped || startTip)) {
       const p = loader.point();
+      const assisted = loader.dumping;
+      loader.dumping = false;
       if (this.canEmptyBucket(p, loader)) this.transfer(p, loader);
+      if (assisted) loader.targetTilt = loader.assistedTilt;
       loader.poseBucket();
     }
     this.renderer.shadowMap.needsUpdate = true;
